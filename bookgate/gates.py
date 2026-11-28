@@ -80,7 +80,10 @@ def check(src_paras: list[str], out, glossary: dict[str, str] | None = None) -> 
             short += 1
         if set(ACRONYM.findall(en)) - set(ACRONYM.findall(zh)):
             acronym_miss += 1
-        if QUOTE.findall(en) and len(QUOTE.findall(en)) // 2 != len(QUOTE.findall(zh)) // 2:
+        # 引语只查"整体改写成转述"：原文有成对的引语，译文一对都没有。
+        # 不能比数量：中文会给术语加引号（“示范—反馈—修改”），英文没有，数量天然不等。
+        qe, qz = len(QUOTE.findall(en)) // 2, len(QUOTE.findall(zh)) // 2
+        if qe >= 1 and qz == 0:
             quote_diff += 1
 
     n = max(len(src_paras), 1)
@@ -97,7 +100,7 @@ def check(src_paras: list[str], out, glossary: dict[str, str] | None = None) -> 
         errs.append(f"段落过短 {short} 段（疑似截断）")
     if bad(acronym_miss):
         errs.append(f"缩写丢失 {acronym_miss} 段")
-    if bad(quote_diff, floor=2):
+    if bad(quote_diff):
         errs.append(f"引语数量不符 {quote_diff} 段")
 
     if glossary:

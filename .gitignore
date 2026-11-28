@@ -8,3 +8,6 @@ dist/
 .venv/
 mybook/
 *_probe/
+.eval/
+bench/*.txt
+*.epub

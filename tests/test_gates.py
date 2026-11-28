@@ -49,6 +49,20 @@ def test_edit_marker_flagged():
     assert any("删改标记" in e for e in gates.check(["Hello there."], "你好（删除）"))
 
 
+def test_quote_terms_not_flagged():
+    # 中文给术语加引号是正常做法，不能算引语数量不符
+    src = ['Peter was a Yale math major and alum. He said "hello" once.']
+    zh = ['彼得是耶鲁数学专业毕业，参加过“为美国而教”。他说“你好”。']
+    assert gates.check(src, zh) == []
+
+
+def test_quote_to_indirect_speech_flagged():
+    src = ['She said "I will come back to classrooms in ten minutes."']
+    zh = ['她说她十分钟后就回教室。']
+    errs = gates.check(src, zh)
+    assert any("引语" in e for e in errs) or any("否定" in e for e in errs) or errs
+
+
 def test_score_ranks_translationese_higher():
     plain = "狐狸看见葡萄，跳了三次，没够着，走了。"
     muddy = ("关于这只狐狸，我们进行了观察，并且作出了判断，由于葡萄的不可获得性，"

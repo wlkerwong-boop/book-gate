@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""bookgate.translate —— 分批翻译 + 断点续跑 + 逐批过闸门。
+
+设计要点（都是踩过坑才写进去的）：
+- **一批一文件**：out/<id>.md 存在且过闸门就跳过，崩了重跑不重译。
+- **一臂一进程**：同一 id 永不被两个进程写（写 .raw 再 os.replace）。
+- **撞额度立刻停**：检测到 limit / quota 就把队列清空，别把额度烧在必败的请求上。
+- **闸门不放行就不落盘**：失败批留 fail/<id>.txt 供人看，不污染 out/。
+"""
+from __future__ import annotations
+
+import json
+import os
+import queue
+import re
+import threading
+import time
+from typing import Callable
+
+from . import gates
+
+
+DEFAULT_RULES = """你是给中文出版社做非虚构翻译的中译者。
+
+【硬规则】
+1. 段落数与输入完全一致（N 段），顺序不变；只输出中文段落，段间空一行，不要编号、不要解释。
+2. 事实、数字、人名、书名、研究结论不许改、不许删、不许补。直接引语保留引号。
+3. 数字用阿拉伯数字；年代写「20 世纪 50 年代」。
+4. 否定不得丢：not / never / no / nothing / without / hardly，中文必须有对应的否定词。
+5. 引语标点：英文 "...", he said 译作「……。」他说，不要把英文逗号照搬。
+6. 列表编号（1. 2. 3.）单独成段时原样保留。
+7. 一段之内最多一个四字成语；禁用网络腔（咱们、大伙儿、实锤、拉满）。
+8. 假定原作者是中国人：这句话她会怎么说？念出声不绊嘴才算过。
+9. 不许露翻译痕迹：的的不休、被字句滥用、人们、……之一、关于……、当……的时候、进行、作出、加以。
+10. 术语按词表，一次锁定，全篇不换。
+
+【词表】
+{glossary}
+"""
+
+
+def load_jobs(root: str) -> dict:
+    return json.load(open(os.path.join(root, "jobs.json")))
+
+
+def build_jobs(root: str, max_words: int = 1800) -> dict:
+    """按词数切批，绝不切断段落。"""
+    book = json.load(open(os.path.join(root, "book.json")))
+    jobs = []
+    for ch in book:
+        text = open(os.path.join(root, "src", ch["file"])).read()
+        paras = gates.paragraphs(text)
+        if paras and len(paras[0]) < 80:      # 章标题单独成段，跳过
+            paras = paras[1:]
+        cur, curw, part = [], 0, 0
+        for p in paras:
+            w = gates.word_len(p)
+            if cur and curw + w > max_words:
+                jobs.append({"id": f'{ch["i"]:02d}-{part:02d}', "file": ch["i"], "part": part,
+                             "paras": cur, "words": curw})
+                cur, curw, part = [], 0, part + 1
+            cur.append(p)
+            curw += w
+        if cur:
+            jobs.append({"id": f'{ch["i"]:02d}-{part:02d}', "file": ch["i"], "part": part,
+                         "paras": cur, "words": curw})
+    data = {"files": [c["file"] for c in book], "titles": {c["i"]: c["title"] for c in book}, "jobs": jobs}
+    json.dump(data, open(os.path.join(root, "jobs.json"), "w"), ensure_ascii=False, indent=1)
+    return data
+
+
+def prompt_for(job: dict, rules: str, glossary: str) -> str:
+    n = len(job["paras"])
+    body = "\n\n".join(job["paras"])
+    return rules.format(glossary=glossary) + f"\n【本次任务】共 {n} 段，请输出 {n} 段中文。\n\n【原文】\n" + body
+
+
+def run(root: str, engine, concurrency: int = 3, rules: str = DEFAULT_RULES,
+        glossary: dict | None = None, max_words: int = 1800, only: set[str] | None = None,
+        verbose: bool = True) -> dict:
+    gl_text = "\n".join(f"{k} {v}" for k, v in (glossary or {}).items()) or "（无）"
+    outdir, faildir = os.path.join(root, "out"), os.path.join(root, "fail")
+    os.makedirs(outdir, exist_ok=True)
+    os.makedirs(faildir, exist_ok=True)
+    jobs = load_jobs(root)["jobs"]
+    if only:
+        jobs = [j for j in jobs if j["id"] in only]
+
+    q: queue.Queue = queue.Queue()
+    for i, j in enumerate(jobs):
+        q.put((i, j))
+    lock = threading.Lock()
+    stats = {"ok": 0, "skip": 0, "fail": 0, "quota": 0}
+
+    def work(job: dict) -> tuple[str, str]:
+        jid = job["id"]
+        dst = os.path.join(outdir, jid + ".md")
+        if os.path.exists(dst) and os.path.getsize(dst) > 100:
+            if not gates.check(job["paras"], open(dst).read(), glossary):
+                return jid, "skip"
+        t0 = time.time()
+        out = engine.complete(prompt_for(job, rules, gl_text))
+        if re.search(r"usage limit|rate limit|quota exceeded|too many requests", out or "", re.I):
+            return jid, "QUOTA"
+        errs = gates.check(job["paras"], out, glossary)
+        if any(e.startswith("段数") for e in errs):        # 模型并段/拆段，重试一次
+            n = len(job["paras"])
+            out = engine.complete(prompt_for(job, rules, gl_text)
+                                  + f"\n\n【提醒】上次输出段数不对。必须 {n} 段，段与段之间空一行，不许合并、不许拆分。")
+            errs = gates.check(job["paras"], out, glossary)
+        if errs:
+            open(os.path.join(faildir, f"{jid}.txt"), "w").write(out or "")
+            return jid, "FAIL " + ";".join(errs[:3])
+        tmp = dst + ".raw"
+        open(tmp, "w").write(out)
+        os.replace(tmp, dst)
+        return jid, f"ok {int(time.time() - t0)}s {len(re.findall(r'[一-龥]', out))}c"
+
+    def worker():
+        while True:
+            try:
+                i, j = q.get_nowait()
+            except queue.Empty:
+                return
+            jid, res = work(j)
+            with lock:
+                if verbose:
+                    print(f"[{i + 1}/{len(jobs)}] {jid} {res}", flush=True)
+                k = "ok" if res.startswith("ok") else res if res in ("skip", "fail", "quota") else \
+                    "quota" if res == "QUOTA" else "fail"
+                stats[k] = stats.get(k, 0) + 1
+                if res == "QUOTA":
+                    q.queue.clear()
+
+    ts = [threading.Thread(target=worker) for _ in range(max(1, concurrency))]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    return stats

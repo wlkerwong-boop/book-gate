@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bookgate"
+version = "0.1.0"
+description = "Quality-gated AI book translation pipeline: batch gates, voice pass with semantic guard, three-model audit, epub output."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "bookgate contributors" }]
+keywords = ["translation", "epub", "llm", "quality", "chinese"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: MIT License",
+  "Natural Language :: Chinese (Simplified)",
+  "Topic :: Text Processing :: Linguistic",
+]
+dependencies = []
+
+[project.optional-dependencies]
+pdf = ["pymupdf>=1.24"]
+cover = ["pillow>=10"]
+
+[project.scripts]
+bookgate = "bookgate.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["bookgate*"]

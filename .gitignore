@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.DS_Store
+.bookgate_last.txt
+.venv/
+mybook/
+*_probe/

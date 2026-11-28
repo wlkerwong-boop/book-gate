@@ -34,7 +34,11 @@ def main():
 
     chapters = {int(x) for x in a.chapters.split(",") if x.strip()} or None
     batches = load_batches(a.jobs, chapters, a.max_words)
-    judge = CLIEngine(a.judge, None, a.eval)
+    if a.judge == "deepseek":
+        key = os.environ.get("DEEPSEEK_API_KEY", "")
+        judge = APIEngine("https://api.deepseek.com/v1", key, "deepseek-chat")
+    else:
+        judge = CLIEngine(a.judge, None, a.eval)
 
     merged_dir = os.path.join(a.eval, "M")
     os.makedirs(merged_dir, exist_ok=True)

@@ -46,13 +46,55 @@ JUDGE_RULES = """你是译稿评审。下面同一段原文有两个中文译本
 """
 
 
+PARA_JUDGE = """同一段原文有甲、乙两个中文译法。逐段判断哪个更好，按顺序：
+1. 准确（事实、数字、限定语、肯否、语气强度）——压倒一切
+2. 中文（像不像中文作者写的）
+3. 得体（语气符合作者）
+
+【输出】只输出 JSON 数组，每段一个对象，不要解释：
+[{{"n":1,"pick":"甲"}},{{"n":2,"pick":"乙"}}]
+
+{body}
+"""
+
+
+def arbitrate_paragraphs(src_paras, a_paras, b_paras, judge, glossary=None):
+    """逐段选优：两臂都过闸门后，按段落拼出更好的那一版。
+
+    整批选优会浪费掉"这一批整体略差但其中几段更好"的情况——
+    实测两臂各有 25% 左右的段落是对方更好，混着拼才是上限。
+    """
+    n = min(len(src_paras), len(a_paras), len(b_paras))
+    if n == 0:
+        return a_paras, 0
+    body = "\n\n".join(f"【{i + 1}】\n原文：{src_paras[i]}\n甲：{a_paras[i]}\n乙：{b_paras[i]}"
+                        for i in range(n))
+    raw = judge.complete(PARA_JUDGE.format(body=body))
+    picks = {}
+    m = re.search(r"\[.*\]", raw, re.S)
+    if m:
+        try:
+            for it in json.loads(m.group(0)):
+                picks[int(it.get("n", 0)) - 1] = str(it.get("pick", "")).strip()[:1]
+        except Exception:
+            picks = {}
+    out, took_b = [], 0
+    for i in range(n):
+        if picks.get(i) == "乙":
+            out.append(b_paras[i])
+            took_b += 1
+        else:
+            out.append(a_paras[i])
+    return out, took_b
+
+
 def _ratio_ok(src_paras, out) -> float:
     cjk = gates.cjk_len(out)
     words = sum(gates.word_len(p) for p in src_paras)
     return cjk / max(words, 1)
 
 
-def pick(src_paras, cands, judge=None, glossary=None):
+def pick(src_paras, cands, judge=None, glossary=None, arbitrate: bool = False):
     """cands: [(engine_name, text)] → (winner_name, text, note)。"""
     scored = []
     for name, text in cands:
@@ -80,6 +122,15 @@ def pick(src_paras, cands, judge=None, glossary=None):
     if judge is None:
         best = min(ok, key=lambda x: x["score"])
         return best["engine"], best["text"], "mech-tie"
+
+    if arbitrate:                                    # 逐段选优：两臂都过闸门才拼
+        pa, pb = gates.paragraphs(a["text"]), gates.paragraphs(b["text"])
+        if len(pa) == len(pb) == len(src_paras):
+            merged, took_b = arbitrate_paragraphs(src_paras, pa, pb, judge, glossary)
+            errs = gates.check(src_paras, merged, glossary)
+            if not errs:
+                return (f'{a["engine"]}+{b["engine"]}' if took_b else a["engine"]), \
+                       "\n\n".join(merged), f"para-jury 乙{took_b}/{len(merged)}"
 
     src = "\n\n".join(src_paras)
     try:

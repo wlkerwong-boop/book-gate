@@ -154,7 +154,8 @@ def check(src_paras: list[str], out, glossary: dict[str, str] | None = None) -> 
     return errs
 
 
-def style_drift(src: str, out: str, max_drift_pt: float = 5.0, max_ratio: float = 1.15) -> dict:
+def style_drift(src: str, out: str, max_drift_pt: float = 5.0, max_ratio: float = 1.15,
+                min_sent: int = 20) -> dict:
     """句长分布漂移：译文的"长句占比"该跟原文接近，不是越短越好。
 
     为什么需要这个闸门：腔分把短句当优点，在非虚构里成立；
@@ -164,7 +165,7 @@ def style_drift(src: str, out: str, max_drift_pt: float = 5.0, max_ratio: float 
     """
     en_s = [s for s in re.split(r"(?<=[.!?])\s+", src) if len(s.split()) > 2]
     zh_s = [s for s in re.split(r"(?<=[。！？])", out) if cjk_len(s) > 4]
-    if len(en_s) < 20 or len(zh_s) < 20:
+    if len(en_s) < min_sent or len(zh_s) < min_sent:
         return {"ok": True, "reason": "样本不足"}
     en_long = sum(1 for s in en_s if len(s.split()) > 30) / len(en_s)
     zh_long = sum(1 for s in zh_s if cjk_len(s) > 40) / len(zh_s)

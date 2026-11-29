@@ -168,13 +168,32 @@ bookgate translate --root mybook --engine codex --model <你的模型>
 bookgate duel --root mybook --engines codex:gpt-x,kimi --judge api:deepseek \
         --term "sanctuary=避风港"
 
+bookgate terms   --root mybook --suggest --engine api ...   # 抽术语表 → mybook/glossary.tsv
+bookgate translate --root mybook --glossary-file mybook/glossary.tsv \
+        --style-guard                        # 文学文本加 --style-guard：劈句就重译那批
+bookgate style   --root mybook               # 风格漂移体检（文学必查）
+bookgate report  --root mybook               # 一页质量报告 → mybook/report.md
+
 bookgate voice   --root mybook               # 文风层（可选，但建议）
 bookgate build   --root mybook --out 中文版.epub \
         --title "书名" --author "作者" --cover cover.jpg
 bookgate qa      中文版.epub                  # 体检
 ```
 
-三种引擎接法，都不需要改代码：
+### 文学文本的额外两步
+
+```bash
+# 1) 先定术语：不喂词表，同一人名会在几十批里出现三四种译法
+bookgate terms --root mybook --suggest --engine api --base-url ... --model ...
+#    输出 glossary.tsv，ambiguous 的（Hope/Grace 这类）自动跳过，避免定错
+
+# 2) 翻译时开风格守卫：某批把长句劈成短句，自动带补丁重译一次，取漂移小的那版
+bookgate translate --root mybook --glossary-file mybook/glossary.tsv --style-guard
+```
+
+实测依据（《黑暗的心》）：codex 版句子数比原文多 22%、长句占比 16%→10.4%，腔分却给它第一。开守卫后漂移回到 ±1 点内。
+
+## 三种引擎接法，都不需要改代码：
 
 ```bash
 # 1) 本机已登录的编码 agent（零 API key）

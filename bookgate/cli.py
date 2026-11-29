@@ -20,7 +20,7 @@ import json
 import os
 import sys
 
-from . import audit, duel, engines, epub, extract, gates, translate, voice
+from . import audit, duel, engines, epub, extract, gates, report, translate, voice, terms
 
 
 def _engine(a):
@@ -42,8 +42,10 @@ def cmd_jobs(a):
 
 def cmd_translate(a):
     glossary = dict(x.split("=", 1) for x in (a.term or []))
+    if getattr(a, "glossary_file", None):
+        glossary.update(terms.load(a.glossary_file))
     stats = translate.run(a.root, _engine(a), concurrency=a.concurrency, glossary=glossary,
-                          max_words=a.max_words,
+                          max_words=a.max_words, style_guard=a.style_guard,
                           only=set(a.only.split(",")) if a.only else None)
     print("STATS", stats)
     sys.exit(2 if stats.get("quota") else 0)
@@ -112,6 +114,29 @@ def cmd_build(a):
     print("qa:", epub.qa(a.out))
 
 
+def cmd_report(a):
+    r = report.build(a.root, a.sub)
+    md = report.to_markdown(r)
+    out = a.out or os.path.join(a.root, "report.md")
+    open(out, "w").write(md)
+    print(md[:2000])
+    print("\n→", out)
+
+
+def cmd_terms(a):
+    data = json.load(open(os.path.join(a.root, "jobs.json")))
+    paras = [p for j in data["jobs"] for p in j["paras"]]
+    rows = terms.candidates(paras, a.min_count, a.top)
+    print(f"候选 {len(rows)} 个（出现 ≥{a.min_count} 次）", flush=True)
+    if a.suggest:
+        rows = terms.suggest(_engine(a), rows)
+        print(f"定名 {len(rows)} 条")
+    path = terms.write(a.root, rows)
+    for r in rows[:a.show]:
+        print(f"  {r['en']}\t{r.get('zh', '')}\t{r.get('type', '')}\t{r.get('count', '')}")
+    print("→", path)
+
+
 def cmd_style(a):
     """全书风格漂移：长句占比、句子数膨胀。文学译稿必查，否则会把劈碎长句的版本当好评。"""
     data = json.load(open(os.path.join(a.root, "jobs.json")))
@@ -156,6 +181,9 @@ def main(argv=None):
 
     p = sub.add_parser("translate"); p.add_argument("--root", required=True)
     engine_args(p); p.add_argument("--term", action="append"); p.add_argument("--only")
+    p.add_argument("--style-guard", action="store_true",
+                   help="文学文本用：长句被劈碎时带补丁重译一次")
+    p.add_argument("--glossary-file", help="terms 生成的 glossary.tsv")
     p.add_argument("--max-words", type=int, default=1800); p.set_defaults(func=cmd_translate)
 
     p = sub.add_parser("duel"); p.add_argument("--root", required=True)
@@ -187,6 +215,14 @@ def main(argv=None):
     p.add_argument("--cover", default=None); p.add_argument("--sub", default="out_voice")
     p.set_defaults(func=cmd_build)
 
+    p = sub.add_parser("report"); p.add_argument("--root", required=True)
+    p.add_argument("--sub", default="out_voice"); p.add_argument("--out")
+    p.set_defaults(func=cmd_report)
+    p = sub.add_parser("terms"); p.add_argument("--root", required=True)
+    engine_args(p); p.add_argument("--min-count", type=int, default=3)
+    p.add_argument("--top", type=int, default=80); p.add_argument("--show", type=int, default=15)
+    p.add_argument("--suggest", action="store_true", help="让模型定中文译名（不带就只出候选）")
+    p.set_defaults(func=cmd_terms)
     p = sub.add_parser("style"); p.add_argument("--root", required=True)
     p.add_argument("--sub", default="out_voice"); p.add_argument("--max-drift", type=float, default=5.0)
     p.add_argument("--max-ratio", type=float, default=1.15); p.set_defaults(func=cmd_style)

@@ -55,6 +55,15 @@ DEFAULT_RULES = """你是给中文出版社做非虚构翻译的中译者。
 {glossary}
 """
 
+# 文学批次的补丁：长句被劈成短句时带这段重译。
+# 为什么单列：非虚构要短句，文学要节奏，同一套规则不能两头讨好。
+STYLE_HINT = """
+【这一批的额外要求】
+这一批是文学文本。原文的长句（从句套从句、并列推进、长定语）必须译成一个长句，
+不许拆成两三个短句。判断标准：译文的句子数量应与原文大致相当，多出 10% 以上就算劈句。
+宁可句子长一点、拗一点，也不要把它改写成短句串联。
+"""
+
 
 def load_jobs(root: str) -> dict:
     return json.load(open(os.path.join(root, "jobs.json")))
@@ -94,7 +103,7 @@ def prompt_for(job: dict, rules: str, glossary: str) -> str:
 
 def run(root: str, engine, concurrency: int = 3, rules: str = DEFAULT_RULES,
         glossary: dict | None = None, max_words: int = 1800, only: set[str] | None = None,
-        verbose: bool = True) -> dict:
+        verbose: bool = True, style_guard: bool = False) -> dict:
     gl_text = "\n".join(f"{k} {v}" for k, v in (glossary or {}).items()) or "（无）"
     outdir, faildir = os.path.join(root, "out"), os.path.join(root, "fail")
     os.makedirs(outdir, exist_ok=True)
@@ -120,6 +129,20 @@ def run(root: str, engine, concurrency: int = 3, rules: str = DEFAULT_RULES,
         if re.search(r"usage limit|rate limit|quota exceeded|too many requests", out or "", re.I):
             return jid, "QUOTA"
         errs = gates.check(job["paras"], out, glossary)
+        src_text = "\n\n".join(job["paras"])
+        if style_guard and not errs:
+            drift = gates.style_drift(src_text, out, min_sent=8)
+            if not drift["ok"]:                      # 长句被劈碎：带补丁重译一次，取漂移小的那版
+                alt = engine.complete(prompt_for(job, STYLE_HINT + rules, gl_text))
+                if not gates.check(job["paras"], alt, glossary):
+                    d2 = gates.style_drift(src_text, alt, min_sent=8)
+                    if abs(d2["drift_pt"]) < abs(drift["drift_pt"]):
+                        out, drift = alt, d2
+                note = f" style{drift['drift_pt']:+.1f}"
+            else:
+                note = ""
+        else:
+            note = ""
         if any(e.startswith("段数") for e in errs):        # 模型并段/拆段，重试一次
             n = len(job["paras"])
             out = engine.complete(prompt_for(job, rules, gl_text)
@@ -131,7 +154,7 @@ def run(root: str, engine, concurrency: int = 3, rules: str = DEFAULT_RULES,
         tmp = dst + ".raw"
         open(tmp, "w").write(out)
         os.replace(tmp, dst)
-        return jid, f"ok {int(time.time() - t0)}s {len(re.findall(r'[一-龥]', out))}c"
+        return jid, f"ok {int(time.time() - t0)}s {len(re.findall(r'[一-龥]', out))}c{note}"
 
     def worker():
         while True:

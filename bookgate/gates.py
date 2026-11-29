@@ -24,12 +24,52 @@ NEG_EN = re.compile(
     re.I,
 )
 NEG_ZH = re.compile(r"[不没无未别非]")
+# 中文常用"没有否定词却是否定"的句式：才（直到…才）、除非、否则、要不是。
+# 文学文本里 "would not begin till" → "要到…才开始" 属于正确译法，
+# 逐字对否定词会把好译文判成错译——误报比漏报更伤，所以放行这些结构。
 EDIT_MARK = re.compile(r"此处删除|删除此段|[（(【]\s*(删除|省略|待补|TODO|略)\s*[）)】]|\[删除\]")
+NEG_ALT_ZH = re.compile(r"[才仅只]|除非|否则|要不|差一点|几乎|难以|谈何|岂")
+
+CN_DIGIT = "零一二三四五六七八九"
+CN_UNIT = ["", "十", "百", "千"]
+
+
+def _cn_under_10000(v: int) -> str:
+    """0-9999 的标准中文写法（不带"零"的省略式，够用）。"""
+    out, zero = "", False
+    for i in range(3, -1, -1):
+        d = v // (10 ** i) % 10
+        if d == 0:
+            zero = bool(out)
+            continue
+        if zero:
+            out += "零"
+            zero = False
+        out += CN_DIGIT[d] + CN_UNIT[i]
+    return out or "零"
+
+
+def num_cn(n: str) -> set[str]:
+    """一个数字在中文里可能怎么写：60 → 六十；200 → 二百/两百；2013 → 二千零一十三/二零一三。"""
+    forms = {n}
+    if not n.isdigit() or len(n) > 8:
+        return forms
+    v = int(n)
+    if v < 10:
+        return forms          # 个位数不收"三/七"：正文里碰巧出现太容易，收了会漏判真缺失
+    if v < 10000:
+        zh = _cn_under_10000(v)
+        forms.add(zh)
+        if zh.startswith("二"):
+            forms.add("两" + zh[1:])
+        forms.add(zh.replace("一十", "十"))            # 十五 / 一十五
+    forms.add("".join(CN_DIGIT[int(c)] for c in n))    # 逐位：二零一三
+    return {f for f in forms if f}
 
 
 def nums(text: str) -> set[str]:
     """数字集合，去掉尾部的逗号句点（'2013,' 与 '2013' 视为同一个）。"""
-    return {re.sub(r"[,\\.]+$", "", x) for x in NUM.findall(text)}
+    return {re.sub(r"[,\.]+$", "", x) for x in NUM.findall(text)}
 
 
 def cjk_len(text: str) -> int:
@@ -71,9 +111,10 @@ def check(src_paras: list[str], out, glossary: dict[str, str] | None = None) -> 
 
     num_blank = neg_miss = short = acronym_miss = quote_diff = 0
     for en, zh in zip(src_paras, ps):
-        if nums(en) and not nums(zh):
+        if nums(en) and not (nums(zh) or any(f in zh for x in nums(en) if len(x) <= 6
+                                             for f in num_cn(x))):
             num_blank += 1
-        if NEG_EN.search(en) and not NEG_ZH.search(zh):
+        if NEG_EN.search(en) and not (NEG_ZH.search(zh) or NEG_ALT_ZH.search(zh)):
             neg_miss += 1
         ew = word_len(en)
         if ew > 25 and cjk_len(zh) < ew * 0.55:
@@ -111,6 +152,32 @@ def check(src_paras: list[str], out, glossary: dict[str, str] | None = None) -> 
                 if len(seen) > 1:
                     errs.append("术语未锁定 " + "/".join(f"{k}×{v}" for k, v in seen.items()))
     return errs
+
+
+def style_drift(src: str, out: str, max_drift_pt: float = 5.0, max_ratio: float = 1.15) -> dict:
+    """句长分布漂移：译文的"长句占比"该跟原文接近，不是越短越好。
+
+    为什么需要这个闸门：腔分把短句当优点，在非虚构里成立；
+    但在文学文本里，"把长句劈成三句"就是在削平作者的呼吸。
+    实测《黑暗的心》：原文 16% 长句，codex 译成 10%（劈句），
+    而腔分把它评为四臂第一——只看腔分会系统性误判文学译稿。
+    """
+    en_s = [s for s in re.split(r"(?<=[.!?])\s+", src) if len(s.split()) > 2]
+    zh_s = [s for s in re.split(r"(?<=[。！？])", out) if cjk_len(s) > 4]
+    if len(en_s) < 20 or len(zh_s) < 20:
+        return {"ok": True, "reason": "样本不足"}
+    en_long = sum(1 for s in en_s if len(s.split()) > 30) / len(en_s)
+    zh_long = sum(1 for s in zh_s if cjk_len(s) > 40) / len(zh_s)
+    drift = round((zh_long - en_long) * 100, 1)
+    ratio = len(zh_s) / len(en_s)
+    problems = []
+    if abs(drift) > max_drift_pt:
+        problems.append(f"长句占比漂移 {drift:+.1f} 点")
+    if ratio > max_ratio:
+        problems.append(f"句子数增加 {(ratio - 1) * 100:.0f}%（劈句）")
+    return {"ok": not problems, "problems": problems, "src_long_pct": round(en_long * 100, 1),
+            "out_long_pct": round(zh_long * 100, 1), "drift_pt": drift,
+            "sent_ratio": round(ratio, 2)}
 
 
 def score(text: str) -> dict:

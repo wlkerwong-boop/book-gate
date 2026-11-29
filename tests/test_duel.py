@@ -31,12 +31,12 @@ def test_arbitrate_picks_per_paragraph():
 
 
 def test_gate_blocks_bad_merge_and_falls_back():
-    src = ["The fox jumped 3 times.", "He left."]
-    a = ["狐狸跳了 3 次。", "他走了。"]
-    b = ["狐狸跳了三次。", "他走了。"]          # 乙丢了数字
+    src = ["The fox jumped 37 times.", "He left."]
+    a = ["狐狸跳了 37 次。", "他走了。"]
+    b = ["狐狸跳了又跳。", "他走了。"]          # 乙丢了数字
     winner, text, note = duel.pick(src, [("A", "\n\n".join(a)), ("B", "\n\n".join(b))],
                                     judge=ParaJudge(), arbitrate=True)
-    assert "3" in text                      # 不能拼出丢数字的版本
+    assert "37" in text                     # 不能拼出丢数字的版本
     assert winner.startswith("A")
 
 

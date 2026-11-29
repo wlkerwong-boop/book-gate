@@ -59,7 +59,7 @@ JUDGE = """同一段原文有两个中文译本，编号随机，谁在前由程
 
 def load_batches(jobs_path, chapters, max_words):
     data = json.load(open(jobs_path))
-    sel = [j for j in data["jobs"] if j["file"] in chapters]
+    sel = list(data["jobs"]) if chapters is None else [j for j in data["jobs"] if j["file"] in chapters]
     sel.sort(key=lambda j: (j["file"], j["part"]))
     out, cur, words = [], [], 0
     for j in sel:

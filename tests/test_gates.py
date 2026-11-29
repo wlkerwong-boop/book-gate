@@ -68,3 +68,23 @@ def test_score_ranks_translationese_higher():
     muddy = ("关于这只狐狸，我们进行了观察，并且作出了判断，由于葡萄的不可获得性，"
              "因此狐狸的满意度被降低了，这种情况的相关性值得人们的注意。")
     assert gates.score(muddy)["score"] > gates.score(plain)["score"]
+
+
+SRC_LONG = ("The sea was calm and the sky was vast, and the men, who had been silent "
+            "for hours, began at last to speak of home, of the long roads they had "
+            "walked, and of everything they had left behind them there. ") * 25
+
+
+def test_style_drift_flags_sentence_splitting():
+    flat = ("海面平静，天空辽阔。男人们沉默了几个小时。他们终于开始说起家乡，"
+            "说起走过的长路。说起留在身后的一切。") * 25
+    r = gates.style_drift(SRC_LONG, flat)
+    assert not r["ok"]
+    assert any("劈句" in p or "漂移" in p for p in r["problems"]), r
+
+
+def test_style_drift_accepts_matching_rhythm():
+    ok = ("海是静的，天是阔的，那些沉默了几个时辰的人，终于开口说起家乡，"
+          "说起走过的长路，说起他们留在身后的一切，一件也不曾落下。") * 25
+    r = gates.style_drift(SRC_LONG, ok)
+    assert r["ok"], r

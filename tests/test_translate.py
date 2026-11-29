@@ -50,3 +50,21 @@ def test_without_guard_no_retry():
     eng = StubEngine(n=1)
     translate.run(root, eng, concurrency=1, style_guard=False, verbose=False)
     assert len(eng.calls) == 1
+
+
+class EmptyOnce:
+    """第一次空输出（模拟 CLI 抖动），第二次正常。"""
+
+    def __init__(self):
+        self.calls = 0
+
+    def complete(self, prompt):
+        self.calls += 1
+        return "" if self.calls == 1 else LONG_ZH * 6
+
+
+def test_empty_output_retried_once():
+    root = _root([LONG_EN * 6])
+    eng = EmptyOnce()
+    stats = translate.run(root, eng, concurrency=1, verbose=False)
+    assert stats["ok"] == 1 and eng.calls == 2

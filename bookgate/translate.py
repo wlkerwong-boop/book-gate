@@ -126,6 +126,8 @@ def run(root: str, engine, concurrency: int = 3, rules: str = DEFAULT_RULES,
                 return jid, "skip"
         t0 = time.time()
         out = engine.complete(prompt_for(job, rules, gl_text))
+        if not (out or "").strip():                    # CLI 偶发空输出（额度抖动/会话异常）：重试一次
+            out = engine.complete(prompt_for(job, rules, gl_text))
         if re.search(r"usage limit|rate limit|quota exceeded|too many requests", out or "", re.I):
             return jid, "QUOTA"
         errs = gates.check(job["paras"], out, glossary)

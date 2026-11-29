@@ -112,6 +112,18 @@ def cmd_build(a):
     print("qa:", epub.qa(a.out))
 
 
+def cmd_style(a):
+    """全书风格漂移：长句占比、句子数膨胀。文学译稿必查，否则会把劈碎长句的版本当好评。"""
+    data = json.load(open(os.path.join(a.root, "jobs.json")))
+    src = " ".join(" ".join(j["paras"]) for j in data["jobs"])
+    d = os.path.join(a.root, a.sub)
+    text = "".join(open(os.path.join(d, f)).read()
+                   for f in sorted(os.listdir(d)) if f.endswith(".md"))
+    r = gates.style_drift(src, text, a.max_drift, a.max_ratio)
+    print(json.dumps(r, ensure_ascii=False, indent=1))
+    sys.exit(0 if r["ok"] else 1)
+
+
 def cmd_qa(a):
     result = epub.qa(a.file)
     print(json.dumps(result, ensure_ascii=False, indent=1))
@@ -175,6 +187,9 @@ def main(argv=None):
     p.add_argument("--cover", default=None); p.add_argument("--sub", default="out_voice")
     p.set_defaults(func=cmd_build)
 
+    p = sub.add_parser("style"); p.add_argument("--root", required=True)
+    p.add_argument("--sub", default="out_voice"); p.add_argument("--max-drift", type=float, default=5.0)
+    p.add_argument("--max-ratio", type=float, default=1.15); p.set_defaults(func=cmd_style)
     p = sub.add_parser("qa"); p.add_argument("file"); p.set_defaults(func=cmd_qa)
     p = sub.add_parser("score"); p.add_argument("--root", required=True)
     p.add_argument("--sub", default="out_voice"); p.set_defaults(func=cmd_score)

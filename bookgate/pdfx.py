@@ -22,6 +22,8 @@ import subprocess
 CJK = re.compile(r"[\u4e00-\u9fa5]")
 ROMAN = re.compile(r"^[ivxlcdm]{1,7}$", re.I)
 PAGENO = re.compile(r"^[-–—\s]*\d{1,4}[-–—\s]*$")
+LEADER = re.compile(r"\.{4,}\s*\d+\s*$")        # 目录的点引导线：标题……282
+PAGE_MARK = re.compile(r"^(page|p\.)\s*\d+$", re.I)
 HEADER_ZONE = 70          # 页面上下各 70pt 视为页眉页脚区
 
 
@@ -82,11 +84,17 @@ def _drop_running_heads(pages: list[list[dict]]) -> None:
             if b["edge"] and len(b["text"]) < 80:
                 counter[b["text"]] += 1
     running = {t for t, c in counter.items() if c >= max(2, len(pages) * 0.3)}
+    # 目录页：点引导线成串出现，整页不是正文（实测某本双语 PDF 目录占 20 页）
+    for blocks in pages:
+        if sum(1 for b in blocks if LEADER.search(b["text"])) >= 4:
+            blocks.clear()
     for blocks in pages:
         keep = []
         for b in blocks:
             t = b["text"].strip()
             if b["edge"] and (t in running or PAGENO.match(t) or ROMAN.match(t)):
+                continue
+            if PAGE_MARK.match(t) or (LEADER.search(t) and len(t) < 200):
                 continue
             keep.append(b)
         blocks[:] = keep
@@ -156,6 +164,33 @@ def extract_pdf(path: str, root: str) -> dict:
         chapters.append((title, parts))
     if not chapters or not any(p for _, p in chapters):
         raise SystemExit("PDF 里没有取到正文（可能整本都是图片或图表）。")
+
+    # 碎章合并：按字号找标题会把每个加粗小标题都当成章，
+    # 实测一份 440 页双语 PDF 被切成 518 章。按字数下限合并，宁可章少而完整。
+    merged: list[tuple[str, list[str]]] = []
+    for title, parts in (chapters if len(chapters) > 8 else []):
+        size = sum(len(x) for x in parts)
+        prev_size = sum(len(x) for x in merged[-1][1]) if merged else 0
+        if merged and (size < 1200 or prev_size < 1200):
+            ptitle, pparts = merged[-1]
+            merged[-1] = (ptitle, pparts + ([title] if title else []) + parts)
+        else:
+            merged.append((title, parts))
+    if len(chapters) > 8:
+        chapters = merged
+
+    # 章数离谱（>40 且超过每 4 页一章）说明标题识别把正文小标题全当章了，
+    # 这时按页数均分反而更可用：实测双语 PDF 被切成 409 章，无法作为"章"来读。
+    if len(chapters) > max(40, len(pages) // 4):
+        per = max(8, len(pages) // max(1, len(pages) // 40))
+        chunks: list[tuple[str, list[str]]] = []
+        for start in range(0, len(pages), per):
+            parts = [b["text"].strip() for pg in pages[start:start + per]
+                     for b in pg if b["text"].strip()]
+            if parts:
+                chunks.append((f"第 {len(chunks) + 1} 部分（原书第 {start + 1}–"
+                               f"{min(start + per, len(pages))} 页）", parts))
+        chapters = chunks
 
     os.makedirs(os.path.join(root, "src"), exist_ok=True)
     book = []

@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""安装器与自检的测试。
+
+为什么这些要进单测：这两处出问题，朋友那边就是"双击没反应"，
+我没法远程看他的屏幕——只能保证写出来的文件字节级正确。
+"""
+from __future__ import annotations
+
+import importlib.util
+import os
+import sys
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, HERE)
+
+from bookgate import selftest  # noqa: E402
+
+
+def _load_bootstrap():
+    path = os.path.join(HERE, "installer", "bootstrap.py")
+    spec = importlib.util.spec_from_file_location("bg_bootstrap", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_selftest_passes_offline():
+    assert selftest.run(quiet=True) == 0
+
+
+def test_launchers_bytes_are_correct(tmp_path, monkeypatch):
+    b = _load_bootstrap()
+    monkeypatch.setattr(b, "BG_HOME", str(tmp_path))
+    monkeypatch.setattr(b, "PYBIN", str(tmp_path / ".venv" / "bin" / "python"))
+    made = b.write_launchers()
+    names = sorted(os.path.basename(p) for p in made)
+    assert names == sorted(["开始翻译.command", "自检.command", "开始翻译.bat", "自检.bat"])
+
+    bat = open(tmp_path / "开始翻译.bat", "rb").read()
+    assert b"\r\r" not in bat, "换行被写成 \\r\\r\\n（cmd 会把参数读坏）"
+    assert bat.startswith(b"@echo off\r\n")
+    assert b"chcp 65001" in bat.split(b"\r\n")[1]
+    if os.name != "nt":
+        sh = tmp_path / "开始翻译.command"
+        assert os.access(sh, os.X_OK), "Mac 上不可执行就双击没反应"
+
+
+def test_find_source_points_at_repo():
+    b = _load_bootstrap()
+    src = b.find_source()
+    assert src and os.path.isfile(os.path.join(src, "pyproject.toml"))
+    assert os.path.isdir(os.path.join(src, "bookgate"))

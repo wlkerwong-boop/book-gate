@@ -14,7 +14,8 @@ mkdir -p "$STAGE"
 cp "installer/使用说明.txt" "$STAGE/"
 cp "installer/安装（Mac）.command" "$STAGE/"
 cp "installer/安装（Windows）.bat" "$STAGE/"
-chmod +x "$STAGE/安装（Mac）.command"
+cp "installer/bootstrap.py" "$STAGE/"          # 两个平台共用的安装逻辑
+chmod +x "$STAGE/安装（Mac）.command" "installer/bootstrap.py"
 
 # 运行需要的源码（不含 .git、测试、bench）
 cp -R "$ROOT/bookgate" "$STAGE/"

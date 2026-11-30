@@ -22,6 +22,15 @@ def test_slug_keeps_chinese_drops_path_chars(tmp_path):
     assert wizard.slug("") == "书"
 
 
+def test_slug_is_windows_safe(tmp_path):
+    """Windows 不允许 <>:"/\|?* 和结尾的点：书名带这些符号时不能在建目录时炸掉。"""
+    for name in ['a/b:c*?"<>|d', "CON", "  ..  ", "书. ", "NUL.txt"]:
+        s = wizard.slug(name)
+        assert not set(s) & set('<>:"/\\|?*')
+        assert s == s.strip(" .")
+        assert s
+
+
 def test_key_saved_private_and_readable(tmp_path, monkeypatch):
     monkeypatch.setattr(wizard, "KEYDIR", str(tmp_path / "keys"))
     wizard.save_key("deepseek", "sk-test-123")

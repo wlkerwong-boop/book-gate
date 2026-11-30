@@ -21,7 +21,7 @@ import os
 import sys
 
 from . import (audit, check, duel, engines, epub, extract, gates, pdfx, providers,
-               report, translate, terms, voice, wizard)
+               report, selftest, translate, terms, voice, wizard)
 
 
 def _engine(a):
@@ -150,6 +150,10 @@ def cmd_build(a):
     info = epub.build(a.root, a.out, a.title, a.author, cover=a.cover)
     print(f'built {info["path"]}  {info["bytes"]}B  {info["chapters"]} 章  {info["cjk"]} 字  腔分 {info["score"]}')
     print("qa:", epub.qa(a.out))
+
+
+def cmd_selftest(a):
+    return selftest.run()
 
 
 def cmd_wizard(a):                            # 兜底：走不到这里，main 已提前分发
@@ -304,6 +308,8 @@ def main(argv=None):
     p.add_argument("--provider", required=True); p.add_argument("--model")
     p.add_argument("--base-url"); p.add_argument("--api-key-env")
     p.set_defaults(func=cmd_init)
+    p = sub.add_parser("selftest", help="不联网自检：切批/闸门/出书是不是通的")
+    p.set_defaults(func=cmd_selftest)
     p = sub.add_parser("wizard", help="中文向导：选 AI、拖进一本书、出锅")
     p.set_defaults(func=cmd_wizard)
     p = sub.add_parser("check"); p.add_argument("pdf"); p.add_argument("--root", required=True)

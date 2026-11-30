@@ -64,9 +64,19 @@ def ask_secret(prompt):
         return input(prompt).strip()
 
 
+WIN_RESERVED = {"CON", "PRN", "AUX", "NUL"} | {f"COM{i}" for i in range(1, 10)} \
+    | {f"LPT{i}" for i in range(1, 10)}
+
+
 def slug(s: str) -> str:
-    s = "".join(c if c.isalnum() or c in " -_（）()《》" else "_" for c in s).strip()
-    return (s or "书")[:40]
+    """书名 → 文件夹名。Windows 不允许 <>:"/\|?* 和结尾的点/空格，这里一并处理。"""
+    bad = set('<>:"/\\|?*') | {chr(i) for i in range(32)}
+    s = "".join(c if (c.isalnum() or c in " -_（）()《》" or c == "　") and c not in bad
+                else "_" for c in s).strip(" .")
+    s = s[:40].strip(" .")
+    if not s:
+        return "书"
+    return "书_" + s if s.upper().split(".")[0] in WIN_RESERVED else s
 
 
 def key_path(provider: str) -> str:
@@ -330,12 +340,28 @@ def open_folder(path: str) -> None:
     import subprocess
     d = os.path.dirname(os.path.abspath(path))
     try:
-        if sys.platform == "darwin":
+        if os.name == "nt":
+            os.startfile(d)                 # type: ignore[attr-defined] —— explorer 对长路径更挑
+        elif sys.platform == "darwin":
             subprocess.run(["open", d], check=False)
-        elif os.name == "nt":
-            subprocess.run(["explorer", d], check=False)
     except Exception:                       # noqa: BLE001
         pass
+
+
+def _console_utf8() -> None:
+    """Windows 控制台默认 GBK：中文和框线字符会直接抛错或变乱码。"""
+    import subprocess
+    if os.name == "nt":
+        try:
+            subprocess.run(["chcp", "65001"], shell=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:                   # noqa: BLE001
+            pass
+    for s in (sys.stdout, sys.stderr):
+        try:
+            s.reconfigure(encoding="utf-8", errors="replace")   # type: ignore[attr-defined]
+        except Exception:                   # noqa: BLE001
+            pass
 
 
 def main(argv=None) -> int:
@@ -357,6 +383,7 @@ def main(argv=None) -> int:
     ap.add_argument("--max-words", type=int, default=1800)
     ap.add_argument("--yes", action="store_true", help="不提问（脚本用）")
     args = ap.parse_args(argv)
+    _console_utf8()
 
     say()
     say("  ╔══════════════════════════════════════════════════╗")

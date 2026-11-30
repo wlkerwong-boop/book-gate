@@ -28,9 +28,20 @@ class Handler(BaseHTTPRequestHandler):
         m = re.search(r"共\s*(\d+)\s*段", prompt)
         k = int(m.group(1)) if m else (len(src_paras) or 3)
         src_paras = (src_paras + [""] * k)[:k]
-        content = "\n\n".join(
-            FILLER * 3 + ("他说“这一句是占位引语”。" if '"' in sp or "“" in sp else "")
-            for sp in src_paras)
+        UNIT = "这是占位译文，用来验证链路是否打通。"
+
+        def size(sp):
+            words = len(re.findall(r"[A-Za-z][A-Za-z'\-]+", sp)) or max(4, len(sp) // 2)
+            need = max(1, int(words * 1.7))
+            body = (UNIT * (need // len(UNIT) + 1))[:need]
+            extra = ""
+            if '"' in sp or "“" in sp:
+                extra += "他说“这一句是占位引语”。"
+            if re.search(r"\b(not|never|no|nothing|without|hardly)\b", sp, re.I):
+                extra += "原文这里的否定没有丢。"
+            return body + extra
+
+        content = "\n\n".join(size(sp) for sp in src_paras)
         out = json.dumps({"choices": [{"message": {"content": content}}]}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")

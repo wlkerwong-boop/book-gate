@@ -216,6 +216,38 @@ def load(path: str) -> list[tuple[str, list[str]]]:
     raise SystemExit("目前只支持 .epub / .pdf")
 
 
+def from_text(path: str, root: str, chapter_words: int = 8000) -> dict:
+    """纯文本/markdown：按空行分段，按 `# 标题` 或字数切章。
+
+    为什么给 txt 留一条路：很多人的"书"其实是 txt 或复制出来的 md，
+    逼他们先转 epub 毫无道理。
+    """
+    raw = clean(open(path, encoding="utf-8", errors="ignore").read()).replace("\r\n", "\n")
+    chapters: list[tuple[str, list[str]]] = []
+    title, paras, words = "正文", [], 0
+    for blk in re.split(r"\n\s*\n", raw):
+        b = blk.strip()
+        if not b:
+            continue
+        m = re.match(r"^#{1,3}\s+(.+)$", b)
+        if m and len(m.group(1)) < 80:
+            if paras:
+                chapters.append((title, paras))
+            title, paras, words = m.group(1).strip(), [], 0
+            continue
+        args = [x.strip() for x in b.splitlines() if x.strip()]
+        for a in args:
+            paras.append(a)
+            words += len(re.findall(r"[A-Za-z][A-Za-z'\-]+", a)) or len(a)
+        if chapter_words and words >= chapter_words:
+            chapters.append((title, paras))
+            title, paras, words = f"{title}（续）", [], 0
+    if paras:
+        chapters.append((title, paras))
+    os.makedirs(os.path.join(root, "src"), exist_ok=True)
+    return write_book(path, chapters, os.path.join(root, "src"))
+
+
 def write_book(path: str, chapters: list[tuple[str, list[str]]], outdir: str) -> dict:
     os.makedirs(outdir, exist_ok=True)
     index = []

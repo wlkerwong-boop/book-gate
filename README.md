@@ -193,6 +193,28 @@ bookgate translate --root mybook --glossary-file mybook/glossary.tsv --style-gua
 
 实测依据（《黑暗的心》）：codex 版句子数比原文多 22%、长句占比 16%→10.4%，腔分却给它第一。开守卫后漂移回到 ±1 点内。
 
+## 能吃三种输入：epub / PDF / 纯文本
+
+```bash
+bookgate extract book.epub  --root mybook      # 按 epub 的块结构取段
+bookgate extract book.pdf   --root mybook      # 需要 pip install 'bookgate[pdf]'
+bookgate extract book.md    --root mybook      # 纯文本/复制的 markdown 也能进
+```
+
+PDF 不比 epub——它没有"段落"，只有一行行字。直接按行翻会得到满地断句，所以取文时做了五件事：
+
+| 处理 | 为什么 |
+|---|---|
+| 用文字块（block）当段落，不用行 | 按行切会把一个句子拆成三段，模型丢失上下文 |
+| 行尾连字符接回去（transla-/tion → translation） | 排版断词不是真断词 |
+| 页眉页脚按"跨页重复 + 位于页边"两条规则删掉 | 不删就会每页混进一句书名 |
+| 页码单独按形状删（`1`、`- 12 -`、`iv`） | 同上，进译文会变成怪东西 |
+| 分章优先用 PDF 自带书签目录，没有就按字号找标题 | 按几十页一劈会把一章劈成两半 |
+
+**扫描件直接报错，不硬转**：没有文字层（平均每页不到 40 个字符）时会告诉你先 OCR，并给出 `ocrmypdf` 命令。硬把图片当空白文本译出来，比报错更浪费时间。
+
+实测（`tests/test_pdfx.py`，造一份带页眉页脚、页码、连字符、两级标题的 PDF）：2 章正确切分、`translation` 接回、书名和页码全清掉。整条链 PDF → 切批 → 翻译 → 闸门 → 报告 用本地 mock 服务跑通，全程 2.6 秒。
+
 ## 没有 DeepSeek / codex 也能用
 
 工具不绑定任何一家。翻译要一个模型，剩下全是本地逻辑（闸门、术语、报告、出书都不联网）。

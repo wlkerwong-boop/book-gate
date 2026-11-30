@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""bookgate.pdfx —— PDF 取文：把一本 PDF 变成"章 + 干净段落"。
+
+PDF 没有段落这个概念，只有一行行文字。直接按行翻译会得到满地断句，
+所以这一步必须做四件事：
+1. 用文字块（block）而不是行（line）当段落——PyMuPDF 会给出接近段落的块。
+2. 拆词连字符接回去（transla- tion → translation）。
+3. 页眉页脚、页码按"跨页重复"和"位置在边缘"两条规则删掉。
+4. 分章：优先用 PDF 自带目录（TOC）；没有就按字号找标题。
+
+扫描件（没有文字层）直接报错并说明要先 OCR——不猜、不硬转。
+依赖 PyMuPDF（pip install 'bookgate[pdf]'），没有它时退回 pdftotext，再没有就报错。
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+
+CJK = re.compile(r"[\u4e00-\u9fa5]")
+ROMAN = re.compile(r"^[ivxlcdm]{1,7}$", re.I)
+PAGENO = re.compile(r"^[-–—\s]*\d{1,4}[-–—\s]*$")
+HEADER_ZONE = 70          # 页面上下各 70pt 视为页眉页脚区
+
+
+def _need_fitz():
+    try:
+        import fitz  # noqa: F401
+        return fitz
+    except ImportError:
+        return None
+
+
+def _join_lines(lines: list[str]) -> str:
+    """把一个块里的多行接成一段：中文不加空格，英文加空格，连字符拆词接回去。"""
+    out = ""
+    for ln in lines:
+        ln = ln.strip()
+        if not ln:
+            continue
+        if not out:
+            out = ln
+            continue
+        if out.endswith("-") and len(out) > 1 and out[-2].isalpha() and ln[:1].islower():
+            out = out[:-1] + ln                      # transla- / tion
+        elif CJK.match(out[-1]) and CJK.match(ln[0]):
+            out += ln
+        else:
+            out += " " + ln
+    return re.sub(r"\s+", " ", out).strip()
+
+
+def _page_blocks(page, fitz) -> list[dict]:
+    h = page.rect.height
+    blocks = []
+    for b in page.get_text("blocks"):
+        x0, y0, x1, y1, text = b[0], b[1], b[2], b[3], b[4]
+        if not text.strip():
+            continue
+        lines = [ln for ln in text.splitlines() if ln.strip()]
+        sizes = []
+        for blk in page.get_text("dict")["blocks"]:
+            for line in blk.get("lines", []):
+                for span in line.get("spans", []):
+                    if span["text"].strip() and y0 - 2 <= span["bbox"][1] <= y1 + 2:
+                        sizes.append(round(span["size"], 1))
+        blocks.append({"text": _join_lines(lines),
+                       "y0": y0, "y1": y1, "h": h,
+                       "edge": y0 < HEADER_ZONE or y1 > h - HEADER_ZONE,
+                       "size": max(sizes) if sizes else 0})
+    return blocks
+
+
+def _drop_running_heads(pages: list[list[dict]]) -> None:
+    """跨页重复的边缘短行 = 页眉页脚/书名，删掉。页码单独按形状删。"""
+    from collections import Counter
+    counter = Counter()
+    for blocks in pages:
+        for b in blocks:
+            if b["edge"] and len(b["text"]) < 80:
+                counter[b["text"]] += 1
+    running = {t for t, c in counter.items() if c >= max(2, len(pages) * 0.3)}
+    for blocks in pages:
+        keep = []
+        for b in blocks:
+            t = b["text"].strip()
+            if b["edge"] and (t in running or PAGENO.match(t) or ROMAN.match(t)):
+                continue
+            keep.append(b)
+        blocks[:] = keep
+
+
+def extract_pdf(path: str, root: str) -> dict:
+    fitz = _need_fitz()
+    if fitz is None:
+        return _extract_pdftotext(path, root)
+
+    doc = fitz.open(path)
+    pages, chars = [], 0
+    for page in doc:
+        blocks = _page_blocks(page, fitz)
+        pages.append(blocks)
+        chars += sum(len(b["text"]) for b in blocks)
+    if chars < len(doc) * 40:
+        raise SystemExit(
+            f"这个 PDF 没有文字层（{len(doc)} 页只有 {chars} 个字符），是扫描件或图片版。\n"
+            "先 OCR 再译：macOS 可用 `ocrmypdf --language chi_sim+eng 输入.pdf 输出.pdf`，"
+            "或用 bookgate 的 OCR 流程先转成文字。")
+
+    _drop_running_heads(pages)
+
+    all_sizes = [b["size"] for blocks in pages for b in blocks if b["text"]]
+    body_size = max(set(all_sizes), key=all_sizes.count) if all_sizes else 0
+
+    # 分章：先按 TOC，再按字号。按"块"定位，才能一章结束在同一页中间
+    toc = doc.get_toc() or []
+    heads: list[tuple[int, int, str]] = []          # (page, block_idx, title)
+    if len(toc) >= 2:
+        for t in toc:
+            pi = t[2] - 1
+            if 0 <= pi < len(pages):
+                heads.append((pi, -1, t[1].strip()))
+    if not heads:
+        for pi, blocks in enumerate(pages):
+            for bi, b in enumerate(blocks):
+                t = b["text"].strip()
+                if (body_size and b["size"] >= body_size * 1.18 and 2 < len(t) <= 60
+                        and not t.endswith((".", ",", "。", "，"))):
+                    heads.append((pi, bi, t))
+    if not heads:
+        heads = [(0, -1, "正文")]
+
+    def collect(start: tuple[int, int], end: tuple[int, int] | None) -> list[str]:
+        sp, sb = start
+        ep, eb = (end if end else (len(pages), 0))
+        out = []
+        for pi in range(sp, len(pages)):
+            if pi > ep or (pi == ep and eb <= 0 and end):
+                break
+            for bi, b in enumerate(pages[pi]):
+                if pi == sp and bi <= sb:
+                    continue                       # 跳过标题块本身
+                if end and pi == ep and 0 <= eb <= bi:
+                    break
+                out.append(b["text"].strip())
+        return [x for x in out if x]
+
+    chapters = []
+    for i, (pi, bi, title) in enumerate(heads):
+        end = (heads[i + 1][0], heads[i + 1][1]) if i + 1 < len(heads) else None
+        parts = collect((pi, bi), end)
+        if any(p.strip() == title for p in parts):
+            parts = [p for p in parts if p.strip() != title]
+        chapters.append((title, parts))
+    if not chapters or not any(p for _, p in chapters):
+        raise SystemExit("PDF 里没有取到正文（可能整本都是图片或图表）。")
+
+    os.makedirs(os.path.join(root, "src"), exist_ok=True)
+    book = []
+    for i, (title, parts) in enumerate(chapters):
+        body = "\n\n".join(parts).strip()
+        if not body:
+            continue
+        name = f"{i:02d}.txt"
+        open(os.path.join(root, "src", name), "w").write(f"{title}\n\n{body}")
+        book.append({"i": len(book), "file": name, "title": title,
+                     "paras": len(parts),
+                     "words": len(re.findall(r"[A-Za-z][A-Za-z'\-]+", body)),
+                     "chars": len(body), "pages": 0})
+    if not book:
+        raise SystemExit("PDF 里没有取到正文（可能整本都是图片或图表）。")
+
+    json.dump(book, open(os.path.join(root, "book.json"), "w"), ensure_ascii=False, indent=1)
+    return {"chapters": len(book), "chars": sum(b["chars"] for b in book),
+            "pages": len(pages), "engine": "pymupdf"}
+
+
+def _extract_pdftotext(path: str, root: str) -> dict:
+    """没装 PyMuPDF 时的退路：poppler 的 pdftotext，按分页符切。"""
+    try:
+        raw = subprocess.run(["pdftotext", "-layout", path, "-"],
+                             capture_output=True, text=True, check=True).stdout
+    except Exception:
+        raise SystemExit("取 PDF 需要 PyMuPDF：pip install 'bookgate[pdf]'\n"
+                         "（或装 poppler 提供 pdftotext）")
+    pages = [p for p in raw.split("\f") if p.strip()]
+    if sum(len(p) for p in pages) < len(pages) * 40:
+        raise SystemExit("这个 PDF 没有文字层，是扫描件，先 OCR 再译。")
+    os.makedirs(os.path.join(root, "src"), exist_ok=True)
+    book = []
+    chunk = 20
+    for i in range(0, len(pages), chunk):
+        part = pages[i:i + chunk]
+        paras = []
+        for p in part:
+            for blk in re.split(r"\n\s*\n", p):
+                t = _join_lines(blk.splitlines())
+                if len(t) > 40:
+                    paras.append(t)
+        if not paras:
+            continue
+        name = f"{len(book):02d}.txt"
+        title = f"第 {i // chunk + 1} 部分"
+        open(os.path.join(root, "src", name), "w").write(f"{title}\n\n" + "\n\n".join(paras))
+        book.append({"i": len(book), "file": name, "title": title, "paras": len(paras),
+                     "words": len(re.findall(r"[A-Za-z][A-Za-z'\-]+", " ".join(paras))),
+                     "chars": sum(len(x) for x in paras), "pages": len(part)})
+    json.dump(book, open(os.path.join(root, "book.json"), "w"), ensure_ascii=False, indent=1)
+    return {"chapters": len(book), "chars": sum(b["chars"] for b in book),
+            "pages": len(pages), "engine": "pdftotext"}

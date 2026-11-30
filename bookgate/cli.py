@@ -20,7 +20,8 @@ import json
 import os
 import sys
 
-from . import audit, duel, engines, epub, extract, gates, providers, report, translate, voice, terms
+from . import (audit, duel, engines, epub, extract, gates, pdfx, providers, report,
+               translate, terms, voice)
 
 
 def _engine(a):
@@ -47,6 +48,15 @@ def _engine(a):
 
 
 def cmd_extract(a):
+    if a.file.lower().endswith(".pdf"):
+        info = pdfx.extract_pdf(a.file, a.root)
+        print(f'PDF → {info["chapters"]} 章 {info["chars"]} 字 '
+              f'（{info["pages"]} 页，{info["engine"]}）→ {a.root}/src')
+        return
+    if a.file.lower().endswith((".txt", ".md")):
+        info = extract.from_text(a.file, a.root)
+        print(f'文本 → {info["chapters"]} 章 → {a.root}/src')
+        return
     chapters = extract.load(a.file)
     info = extract.write_book(a.file, chapters, os.path.join(a.root, "src"))
     print(f'{info["chapters"]} 章 {info["words"]} 词 {info["paras"]} 段 → {a.root}/src')

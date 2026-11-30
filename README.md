@@ -193,6 +193,34 @@ bookgate translate --root mybook --glossary-file mybook/glossary.tsv --style-gua
 
 实测依据（《黑暗的心》）：codex 版句子数比原文多 22%、长句占比 16%→10.4%，腔分却给它第一。开守卫后漂移回到 ±1 点内。
 
+## 没有 DeepSeek / codex 也能用
+
+工具不绑定任何一家。翻译要一个模型，剩下全是本地逻辑（闸门、术语、报告、出书都不联网）。
+
+```bash
+bookgate providers                      # 看内置预设
+bookgate init --root mybook --provider ollama   # 写 mybook/bookgate.json，之后不用再带参数
+bookgate translate --root mybook
+```
+
+| 预设 | 要什么 | 说明 |
+|---|---|---|
+| `openai` `deepseek` `moonshot` `zhipu` `qwen` `openrouter` | 一个 key | 任何 OpenAI 兼容接口，改一个词就换家 |
+| `ollama` `lmstudio` `vllm` | **什么都不要** | 本地跑，不联网、不要 key |
+| `codex` `kimi` `agy` | 本机已登录的 CLI | 零 key，但有额度 |
+
+自定义后端（自建网关、公司内网）：
+
+```bash
+bookgate translate --root mybook --engine api \
+    --base-url http://10.0.0.5:8000/v1 --api-key-env MY_KEY --model my-model
+```
+
+**注意：没有 key 时不会静默失败**，会明确告诉你缺哪个环境变量，并提示可以改用 `--provider ollama` 本地跑。
+
+这条链路有离线测试兜底（`tests/test_providers.py` 6 例）+ `bench/mock_server.py`（假的 OpenAI 服务）：
+用 mock 跑完 抽段→翻译→闸门→报告 全程 0.5 秒，不碰外网。**闸门照样会把占位译文拦下来**——这是设计，不是毛病。
+
 ## 三种引擎接法，都不需要改代码：
 
 ```bash

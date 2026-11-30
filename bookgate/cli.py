@@ -20,12 +20,29 @@ import json
 import os
 import sys
 
-from . import audit, duel, engines, epub, extract, gates, report, translate, voice, terms
+from . import audit, duel, engines, epub, extract, gates, providers, report, translate, voice, terms
 
 
 def _engine(a):
+    prov = getattr(a, "provider", None)
+    if not prov:                                   # 没在命令行指定，就看 bookgate.json
+        prov = providers.load_config(getattr(a, "root", ".") or ".").get("provider")
+    if prov:
+        r = providers.resolve(prov, getattr(a, "root", ".") or ".",
+                              getattr(a, "model", None), getattr(a, "base_url", None),
+                              getattr(a, "api_key_env", None))
+        if r["kind"] == "cli":
+            return engines.CLIEngine(r["cli"], r.get("model"), os.path.abspath(a.root or "."))
+        local = any(h in r["base_url"] for h in ("127.0.0.1", "localhost"))
+        if not r["api_key"] and not local:
+            raise SystemExit(f"{prov} 需要环境变量 {r.get('key_env') or '对应 key'}。\n"
+                             f"没有 key 的话可以本地跑：--provider ollama（需先装 Ollama 并 pull 模型）\n\n"
+                             + providers.describe())
+        return engines.APIEngine(r["base_url"], r["api_key"], r["model"])
     if a.engine == "api":
-        return engines.APIEngine(a.base_url, os.environ.get(a.api_key_env, ""), a.model or "gpt-4o-mini")
+        base = a.base_url or os.environ.get("BOOKGATE_API_BASE", "https://api.openai.com/v1")
+        env = a.api_key_env or "BOOKGATE_API_KEY"
+        return engines.APIEngine(base, os.environ.get(env, ""), a.model or "gpt-4o-mini")
     return engines.CLIEngine(a.engine, a.model, os.path.abspath(a.root or "."))
 
 
@@ -44,7 +61,9 @@ def cmd_translate(a):
     glossary = dict(x.split("=", 1) for x in (a.term or []))
     if getattr(a, "glossary_file", None):
         glossary.update(terms.load(a.glossary_file))
-    stats = translate.run(a.root, _engine(a), concurrency=a.concurrency, glossary=glossary,
+    eng = _engine(a)
+    print(f"引擎：{eng.name}", flush=True)
+    stats = translate.run(a.root, eng, concurrency=a.concurrency, glossary=glossary,
                           max_words=a.max_words, style_guard=a.style_guard,
                           only=set(a.only.split(",")) if a.only else None)
     print("STATS", stats)
@@ -114,6 +133,26 @@ def cmd_build(a):
     print("qa:", epub.qa(a.out))
 
 
+def cmd_providers(a):
+    print(providers.describe())
+
+
+def cmd_init(a):
+    cfg = {"provider": a.provider}
+    if a.provider in providers.API_PRESETS:
+        base, env, model, _ = providers.API_PRESETS[a.provider]
+        cfg.update({"base_url": a.base_url or base, "model": a.model or model,
+                    "api_key_env": a.api_key_env or env})
+    else:
+        cfg["model"] = a.model
+    path = os.path.join(a.root or ".", "bookgate.json")
+    json.dump(cfg, open(path, "w"), ensure_ascii=False, indent=1)
+    print(f"写入 {path}")
+    print(json.dumps(cfg, ensure_ascii=False, indent=1))
+    if a.provider in providers.API_PRESETS and providers.API_PRESETS[a.provider][1]:
+        print(f"\n下一步：export {providers.API_PRESETS[a.provider][1]}=你的key")
+
+
 def cmd_report(a):
     r = report.build(a.root, a.sub)
     md = report.to_markdown(r)
@@ -169,9 +208,10 @@ def main(argv=None):
     def engine_args(p):
         p.add_argument("--engine", default="codex", help="codex | agy | kimi | api")
         p.add_argument("--model", default=None)
-        p.add_argument("--base-url", default="https://api.openai.com/v1")
-        p.add_argument("--api-key-env", default="OPENAI_API_KEY")
+        p.add_argument("--base-url", default=None, help="默认取 provider 预设")
+        p.add_argument("--api-key-env", default=None, help="默认取 provider 预设")
         p.add_argument("--concurrency", type=int, default=3)
+        p.add_argument("--provider", help="预设引擎：providers 命令可列出（openai/deepseek/kimi/ollama…）")
 
     p = sub.add_parser("extract"); p.add_argument("file"); p.add_argument("--root", required=True)
     p.set_defaults(func=cmd_extract)
@@ -215,6 +255,11 @@ def main(argv=None):
     p.add_argument("--cover", default=None); p.add_argument("--sub", default="out_voice")
     p.set_defaults(func=cmd_build)
 
+    p = sub.add_parser("providers"); p.set_defaults(func=cmd_providers)
+    p = sub.add_parser("init"); p.add_argument("--root", default=".")
+    p.add_argument("--provider", required=True); p.add_argument("--model")
+    p.add_argument("--base-url"); p.add_argument("--api-key-env")
+    p.set_defaults(func=cmd_init)
     p = sub.add_parser("report"); p.add_argument("--root", required=True)
     p.add_argument("--sub", default="out_voice"); p.add_argument("--out")
     p.set_defaults(func=cmd_report)

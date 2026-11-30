@@ -168,7 +168,7 @@ def cmd_init(a):
 
 def cmd_check(a):
     """抽文体检：拿 PDF 和抽出来的 src 对账，看丢没丢字、有没有噪声。"""
-    r = check.audit(a.pdf, a.root, a.truth)
+    r = check.audit(a.pdf, a.root, a.truth, getattr(a, "pages", "") or "")
     for k in ("pages", "chapters", "chars", "coverage", "页码行", "目录点线",
               "Page N", "疑似页眉重复", "段数", "中位段长", "巨段(>3000字)",
               "碎段", "正文段", "无句末占比", "truth_containment"):
@@ -293,6 +293,7 @@ def main(argv=None):
     p.set_defaults(func=cmd_init)
     p = sub.add_parser("check"); p.add_argument("pdf"); p.add_argument("--root", required=True)
     p.add_argument("--truth", help="原文纯文本（可选），用来算丢字率")
+    p.add_argument("--pages", default="", help="只抽了某几页时，只比这几页，如 30-70")
     p.set_defaults(func=cmd_check)
     p = sub.add_parser("report"); p.add_argument("--root", required=True)
     p.add_argument("--sub", default="out_voice"); p.add_argument("--out")

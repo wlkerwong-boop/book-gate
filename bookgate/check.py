@@ -124,11 +124,17 @@ def granularity(bodies: list[str]) -> dict:
             "bilingual": zh_paras > 50 and en_paras > 50}
 
 
-def audit(pdf: str, root: str, truth: str | None = None) -> dict:
-    pages = _pages(pdf)
+def audit(pdf: str, root: str, truth: str | None = None, pages: str = "") -> dict:
+    all_pages = _pages(pdf)
+    if pages:                                  # 只抽了几页时，别拿全书页去比覆盖率
+        from .pdfx import _parse_range
+        lo, hi = _parse_range(pages, len(all_pages))
+        all_pages = all_pages[lo:hi + 1]
+    pages_ = all_pages
+    pages = pages_
     bodies = _bodies(root)
-    rep = {"pages": len(pages), "chapters": len(bodies),
-           "chars": len(norm("".join(bodies))), **coverage(pages, bodies),
+    rep = {"pages": len(pages_), "chapters": len(bodies),
+           "chars": len(norm("".join(bodies))), **coverage(pages_, bodies),
            **noise(bodies), **granularity(bodies)}
     if truth:
         tot = open(truth, encoding="utf-8", errors="ignore").read()

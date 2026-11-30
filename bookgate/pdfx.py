@@ -100,23 +100,120 @@ def _drop_running_heads(pages: list[list[dict]]) -> None:
         blocks[:] = keep
 
 
-def extract_pdf(path: str, root: str) -> dict:
+def _ocr_page(page, cache_dir: str, idx: int, lang: str, dpi: int) -> str:
+    """渲染成图再 OCR，结果落盘缓存——411 页的书 OCR 要十几分钟，必须能断点续。"""
+    cache = os.path.join(cache_dir, f"{idx:04d}.txt")
+    if os.path.exists(cache):
+        return open(cache, encoding="utf-8").read()
+    try:
+        tp = page.get_textpage_ocr(language=lang, dpi=dpi, full=False)
+        text = page.get_text("text", textpage=tp)
+    except Exception as e:                    # noqa: BLE001 —— 缺 tesseract 等环境问题要说清楚
+        raise SystemExit(
+            f"OCR 失败：{e}\n需要 tesseract（brew install tesseract tesseract-lang），"
+            f"并确认装了 {lang} 语言包。")
+    os.makedirs(cache_dir, exist_ok=True)
+    open(cache, "w", encoding="utf-8").write(text)
+    return text
+
+
+def _ocr_paragraphs(text: str) -> list[str]:
+    """OCR 出来是一行行碎字，按行尾标点和缩进并回段落。"""
+    lines = [ln.strip() for ln in text.splitlines()]
+    paras, cur = [], ""
+    for ln in lines:
+        if not ln:
+            if cur:
+                paras.append(cur)
+                cur = ""
+            continue
+        if PAGENO.match(ln) or ROMAN.match(ln):
+            continue
+        cur = _join_lines([cur, ln]) if cur else ln
+        if re.search(r"[。！？…”』」]\s*$", ln) and len(cur) > 80:
+            paras.append(cur)
+            cur = ""
+    if cur:
+        paras.append(cur)
+    return [p for p in paras if len(p) > 15]
+
+
+def _parse_range(spec: str, total: int) -> tuple[int, int]:
+    """'1-30' → (0, 29)；空 → 全书。方便先试 20 页看 OCR 质量，再决定跑不跑整本。"""
+    if not spec:
+        return 0, total - 1
+    m = re.match(r"^(\d+)\s*[-–]\s*(\d+)$", spec.strip())
+    if not m:
+        raise SystemExit("--pages 要写成 1-30 这种页码区间")
+    lo, hi = int(m.group(1)), int(m.group(2))
+    return max(0, lo - 1), min(total - 1, hi - 1)
+
+
+def _extract_ocr(path: str, root: str, doc, fitz, lo: int, hi: int,
+                 lang: str, dpi: int, chunk_chars: int = 15000) -> dict:
+    """扫描件：逐页 OCR → 并段 → 按字数分章。慢，所以每页结果都缓存。"""
+    cache_dir = os.path.join(root, ".ocr", re.sub(r"[^\w\-]+", "_", os.path.basename(path))[:40])
+    paras: list[str] = []
+    for i in range(lo, hi + 1):
+        text = _ocr_page(doc[i], cache_dir, i, lang, dpi)
+        got = _ocr_paragraphs(text)
+        paras.extend(got)
+        if (i - lo) % 10 == 0:
+            print(f"  OCR {i + 1}/{hi + 1} 页，累计 {len(paras)} 段", flush=True)
+    if sum(len(p) for p in paras) < 500:
+        raise SystemExit("OCR 没有取到可用文字。检查扫描清晰度，或换语言包（--ocr-lang）。")
+
+    chapters: list[tuple[str, list[str]]] = []
+    cur: list[str] = []
+    size = 0
+    for p in paras:
+        cur.append(p)
+        size += len(p)
+        if size >= chunk_chars:
+            chapters.append((f"第 {len(chapters) + 1} 部分", cur))
+            cur, size = [], 0
+    if cur:
+        chapters.append((f"第 {len(chapters) + 1} 部分", cur))
+
+    os.makedirs(os.path.join(root, "src"), exist_ok=True)
+    book = []
+    for title, parts in chapters:
+        name = f"{len(book):02d}.txt"
+        body = "\n\n".join(parts)
+        open(os.path.join(root, "src", name), "w").write(f"{title}\n\n{body}")
+        book.append({"i": len(book), "file": name, "title": title, "paras": len(parts),
+                     "words": len(re.findall(r"[A-Za-z][A-Za-z'\-]+", body)),
+                     "chars": len(body), "pages": 0})
+    json.dump(book, open(os.path.join(root, "book.json"), "w"), ensure_ascii=False, indent=1)
+    return {"chapters": len(book), "chars": sum(b["chars"] for b in book),
+            "pages": hi - lo + 1, "engine": f"tesseract:{lang}"}
+
+
+def extract_pdf(path: str, root: str, ocr: bool = False, ocr_lang: str = "chi_sim+eng",
+                ocr_dpi: int = 220, pages: str = "") -> dict:
     fitz = _need_fitz()
     if fitz is None:
         return _extract_pdftotext(path, root)
 
     doc = fitz.open(path)
-    pages, chars = [], 0
+    lo, hi = _parse_range(pages, len(doc))
+    pages_data, chars = [], 0
     for page in doc:
         blocks = _page_blocks(page, fitz)
-        pages.append(blocks)
+        pages_data.append(blocks)
         chars += sum(len(b["text"]) for b in blocks)
     if chars < len(doc) * 40:
-        raise SystemExit(
-            f"这个 PDF 没有文字层（{len(doc)} 页只有 {chars} 个字符），是扫描件或图片版。\n"
-            "先 OCR 再译：macOS 可用 `ocrmypdf --language chi_sim+eng 输入.pdf 输出.pdf`，"
-            "或用 bookgate 的 OCR 流程先转成文字。")
+        if not ocr:
+            raise SystemExit(
+                f"这个 PDF 没有文字层（{len(doc)} 页只有 {chars} 个字符），是扫描件或图片版。\n"
+                "两种办法：\n"
+                "  1) 让 bookgate 直接 OCR（需要 tesseract）："
+                "bookgate extract 书.pdf --root mybook --ocr\n"
+                "  2) 先自己 OCR 成文字层：ocrmypdf --language chi_sim+eng 输入.pdf 输出.pdf"
+                "，再 extract 一次（之后可删 PDF，纯文本更快）")
+        return _extract_ocr(path, root, doc, fitz, lo, hi, ocr_lang, ocr_dpi)
 
+    pages = pages_data[lo:hi + 1] if (lo, hi) != (0, len(pages_data) - 1) else pages_data
     _drop_running_heads(pages)
 
     all_sizes = [b["size"] for blocks in pages for b in blocks if b["text"]]

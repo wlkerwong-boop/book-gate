@@ -49,7 +49,10 @@ def _engine(a):
 
 def cmd_extract(a):
     if a.file.lower().endswith(".pdf"):
-        info = pdfx.extract_pdf(a.file, a.root)
+        info = pdfx.extract_pdf(a.file, a.root, ocr=getattr(a, "ocr", False),
+                                ocr_lang=getattr(a, "ocr_lang", "chi_sim+eng"),
+                                ocr_dpi=getattr(a, "ocr_dpi", 220),
+                                pages=getattr(a, "pages", "") or "")
         print(f'PDF → {info["chapters"]} 章 {info["chars"]} 字 '
               f'（{info["pages"]} 页，{info["engine"]}）→ {a.root}/src')
         return
@@ -224,6 +227,9 @@ def main(argv=None):
         p.add_argument("--provider", help="预设引擎：providers 命令可列出（openai/deepseek/kimi/ollama…）")
 
     p = sub.add_parser("extract"); p.add_argument("file"); p.add_argument("--root", required=True)
+    p.add_argument("--ocr", action="store_true", help="扫描件：用 tesseract 逐页 OCR（慢，可缓存续跑）")
+    p.add_argument("--ocr-lang", default="chi_sim+eng"); p.add_argument("--ocr-dpi", type=int, default=220)
+    p.add_argument("--pages", default="", help="只处理某几页，如 1-30（先试质量）")
     p.set_defaults(func=cmd_extract)
 
     p = sub.add_parser("jobs"); p.add_argument("--root", required=True)

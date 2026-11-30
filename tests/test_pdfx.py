@@ -60,3 +60,24 @@ def test_plain_text_import():
     assert info["chapters"] == 2
     book = json.load(open(os.path.join(root, "book.json")))
     assert book[0]["title"] == "第一章" and book[1]["title"] == "第二章"
+
+
+def test_parse_range():
+    assert pdfx._parse_range("", 100) == (0, 99)
+    assert pdfx._parse_range("1-30", 100) == (0, 29)
+    assert pdfx._parse_range("5-500", 10) == (4, 9)
+    with pytest.raises(SystemExit):
+        pdfx._parse_range("abc", 10)
+
+
+def test_ocr_paragraphs_merges_broken_lines():
+    ocr = ("而正确的说法应该正好相反。不管在别人面前还是在自己面前，一个人故意要掩饰的东西，"
+           "包括他不自觉隐藏于内心的东西，其语言会令之昭示于天下。\n"
+           "003\n"
+           "\n"
+           "这应该也是这句话的含义：一个人的语言风格，最终会暴露他的本质，"
+           "无论他说了什么，也无论他怎样辩解。\n")
+    paras = pdfx._ocr_paragraphs(ocr)
+    assert len(paras) == 2
+    assert paras[0].startswith("而正确的说法") and paras[1].startswith("这应该也是")
+    assert all(p != "003" for p in paras)          # 页码被丢掉

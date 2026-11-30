@@ -44,6 +44,12 @@ def _engine(a):
         base = a.base_url or os.environ.get("BOOKGATE_API_BASE", "https://api.openai.com/v1")
         env = a.api_key_env or "BOOKGATE_API_KEY"
         return engines.APIEngine(base, os.environ.get(env, ""), a.model or "gpt-4o-mini")
+    # 没配 provider 就落到 CLI 默认引擎：这条会悄悄烧掉 codex 的额度，
+    # 必须说出来（真实踩到：配置文件被清掉后 19 批全走 codex，十分钟白跑）
+    if not os.path.exists(os.path.join(os.path.abspath(a.root or "."), "bookgate.json")):
+        print("提示：没找到 bookgate.json，用默认 CLI 引擎 "
+              f"{a.engine}。想换后端跑 `bookgate init --provider ...`（或加 --provider）。",
+              flush=True)
     return engines.CLIEngine(a.engine, a.model, os.path.abspath(a.root or "."))
 
 

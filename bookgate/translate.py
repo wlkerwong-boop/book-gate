@@ -66,7 +66,10 @@ STYLE_HINT = """
 
 
 def load_jobs(root: str) -> dict:
-    return json.load(open(os.path.join(root, "jobs.json")))
+    path = os.path.join(root, "jobs.json")
+    if not os.path.exists(path):
+        raise SystemExit(f"没有 {path}。先切批：bookgate jobs --root {root}")
+    return json.load(open(path))
 
 
 def build_jobs(root: str, max_words: int = 1800) -> dict:

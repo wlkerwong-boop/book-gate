@@ -20,8 +20,8 @@ import json
 import os
 import sys
 
-from . import (audit, duel, engines, epub, extract, gates, pdfx, providers, report,
-               translate, terms, voice)
+from . import (audit, check, duel, engines, epub, extract, gates, pdfx, providers,
+               report, translate, terms, voice)
 
 
 def _engine(a):
@@ -166,6 +166,21 @@ def cmd_init(a):
         print(f"\n下一步：export {providers.API_PRESETS[a.provider][1]}=你的key")
 
 
+def cmd_check(a):
+    """抽文体检：拿 PDF 和抽出来的 src 对账，看丢没丢字、有没有噪声。"""
+    r = check.audit(a.pdf, a.root, a.truth)
+    for k in ("pages", "chapters", "chars", "coverage", "页码行", "目录点线",
+              "Page N", "疑似页眉重复", "段数", "中位段长", "巨段(>3000字)",
+              "碎段", "正文段", "无句末占比", "truth_containment"):
+        if k in r:
+            print(f"  {k}: {r[k]}")
+    if r.get("worst_pages"):
+        print("  最差的页(页号, 覆盖率):", r["worst_pages"][:6])
+    print("  结论:", "PASS" if not r["problems"] else "FAIL " + "、".join(r["problems"]))
+    if r["problems"]:
+        raise SystemExit(1)
+
+
 def cmd_report(a):
     r = report.build(a.root, a.sub)
     md = report.to_markdown(r)
@@ -276,6 +291,9 @@ def main(argv=None):
     p.add_argument("--provider", required=True); p.add_argument("--model")
     p.add_argument("--base-url"); p.add_argument("--api-key-env")
     p.set_defaults(func=cmd_init)
+    p = sub.add_parser("check"); p.add_argument("pdf"); p.add_argument("--root", required=True)
+    p.add_argument("--truth", help="原文纯文本（可选），用来算丢字率")
+    p.set_defaults(func=cmd_check)
     p = sub.add_parser("report"); p.add_argument("--root", required=True)
     p.add_argument("--sub", default="out_voice"); p.add_argument("--out")
     p.set_defaults(func=cmd_report)

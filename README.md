@@ -196,43 +196,63 @@ bookgate translate --root mybook --glossary-file mybook/glossary.tsv --style-gua
 ## 能吃三种输入：epub / PDF / 纯文本
 
 ```bash
-bookgate extract book.epub  --root mybook      # 按 epub 的块结构取段
-bookgate extract book.pdf   --root mybook      # 需要 pip install 'bookgate[pdf]'
-bookgate extract book.md    --root mybook      # 纯文本/复制的 markdown 也能进
+bookgate extract book.epub --root mybook      # 按 epub 的块结构取段
+bookgate extract book.pdf  --root mybook      # 需要 pip install 'bookgate[pdf]'
+bookgate extract book.md   --root mybook      # 纯文本 / 复制的 markdown
+bookgate check   book.pdf  --root mybook      # 抽完体检：丢没丢字、有没有噪声
 ```
 
-PDF 不比 epub——它没有"段落"，只有一行行字。直接按行翻会得到满地断句，所以取文时做了五件事：
+PDF 不比 epub——它没有"段落"，只有一行行按坐标摆好的字。直接按行翻是满地断句，
+只按块又常把整页并成一段，所以取文时按行重建结构：
 
 | 处理 | 为什么 |
 |---|---|
-| 用文字块（block）当段落，不用行 | 按行切会把一个句子拆成三段，模型丢失上下文 |
-| 行尾连字符接回去（transla-/tion → translation） | 排版断词不是真断词 |
-| 页眉页脚按"跨页重复 + 位于页边"两条规则删掉 | 不删就会每页混进一句书名 |
-| 页码单独按形状删（`1`、`- 12 -`、`iv`） | 同上，进译文会变成怪东西 |
-| 分章优先用 PDF 自带书签目录，没有就按字号找标题 | 按几十页一劈会把一章劈成两半 |
+| 按**行距 + 首行缩进**重切段落 | 块常把整页并成一块（见过 1,612 词的"段"） |
+| 复合词保留连字符、拆词接回 | 查系统词典判断：`left-to-right` / `well-known` 保留，`transla-/tion` 接回 |
+| 页眉页脚按"跨页重复"删，页边取页高 15% | 中文书页眉是单字"河""山"，固定在 68pt，固定 70pt 的边线抓不到 |
+| 目录页整页丢（结构判据） | 没有点线的目录会当正文混进来；**不认"目录"字样**，否则页眉印着 Table of Contents 的书整本被丢 |
+| 跨页断句缝回去 | 页边界会把一句话切成两半，缝完再切掉 >2500 字的巨段 |
+| 表格按行重组成 `a ｜ b ｜ c` | 不重组会被拆成几十个"段"（16 页论文 500+ 碎片） |
+| 脚注按字号挪到章末【注释】 | 留在原位会插进正文中间，毁掉语义 |
+| 双栏按 x 坐标先分栏 | 按内容流顺序会把左右栏交错 |
+| 分章：书签 → 字号 → 兜底 | 第一个标题之前的封面/摘要补成「前置」，不许丢 |
 
 **扫描件也能进**（需要 tesseract）：
 
 ```bash
-bookgate extract 扫描版.pdf --root mybook --ocr --pages 18-27   # 先试 10 页看质量
+bookgate extract 扫描版.pdf --root mybook --ocr --pages 18-27   # 先试 10 页
 bookgate extract 扫描版.pdf --root mybook --ocr                 # 满意了跑整本
 ```
 
-- 逐页 OCR，**每页结果落盘缓存**——411 页的书第一次约十几分钟，中断后重跑只补没做的页（实测 10 页首次 16 秒，第二次 0.13 秒）
-- OCR 出来是一行行碎字，按行尾标点和空行并回段落（实测平均 151 字/段，最长 403 字）
-- 没装 tesseract 时不装死：会明确告诉你 `brew install tesseract tesseract-lang` 和缺哪个语言包
+每页结果落盘缓存：411 页的书第一次约十几分钟，中断后重跑只补没做的页
+（实测 10 页首次 16 秒、二次 0.13 秒）。不带 `--ocr` 遇到扫描件会直接报错并说明两条路，
+不装死。加密 PDF 同样明确报错给解密命令。
 
-不带 `--ocr` 时遇到扫描件会直接报错并说明两条路。硬把图片当空白文本译出来，比报错更浪费时间。
+### 抽完自己检：`bookgate check`
 
-**三本真书实测**：
+```bash
+bookgate check 书.pdf --root mybook                 # 覆盖率 / 噪声 / 段落粒度
+bookgate check 书.pdf --root mybook --truth 原文.txt # 有原文时算"丢了多少字"
+```
 
-| 书 | 结果 |
-|---|---|
-| 《第三帝国的语言》（411 页扫描版） | 无文字层 → 明确要求 OCR；加 `--ocr` 后 10 页出 6,610 字 |
-| 《河山》（489 页中文 PDF） | 108 章 362,861 字，章标题来自 PDF 书签 |
-| 双语版《美国教育的地下历史》（440 页） | 标题识别过碎（409 章）→ 自动退回按页均分，11 章 |
+退出码非 0 就是没通过，能直接进 CI。检查逻辑在 `bookgate/check.py`，
+bench 里的 `bench/pdf_check.py` 是同一份的薄壳。
 
-实测（`tests/test_pdfx.py`，造一份带页眉页脚、页码、连字符、两级标题的 PDF）：2 章正确切分、`translation` 接回、书名和页码全清掉。整条链 PDF → 切批 → 翻译 → 闸门 → 报告 用本地 mock 服务跑通，全程 2.6 秒。
+### 实测（四份真文件 + 一份有标准答案的合成书）
+
+| 文件 | 页数 | 覆盖率 | 段数 | 中位段长 | 结论 |
+|---|---|---|---|---|---|
+| 《河山》中文书 | 489 | **0.983** | 3,962 | 70 字 | PASS |
+| 双语《美国教育的地下历史》 | 440 | **0.982** | 7,731 | 136 字 | PASS |
+| BERT 论文（双栏 + 满页表格） | 16 | **0.977** | 627 | 33 字 | PASS |
+| 《黑暗的心》排成 45 页的书（有原文对照） | 45 | 0.974 | 108 | 725 字 | PASS，8 字窗口命中 **0.976** |
+| 《第三帝国的语言》411 页扫描件 | 411 | — | — | — | 要求 `--ocr`；10 页 16 秒 |
+
+改前改后的关键数字：BERT 覆盖率 0.932 → **0.977**、段数 1,005 / 中位 6 字 → **627 / 33 字**；
+河山页码残留 140 → **0**；双语书巨段 2 → **0**。合成书那 2.4% 的缺口全部来自连字符与
+破折号的接法差异，逐条查过，**没有整句丢失**。
+
+细节、每种失败模式的处理依据与已知限制：**[docs/pdf-extraction.md](docs/pdf-extraction.md)**。
 
 ## 没有 DeepSeek / codex 也能用
 

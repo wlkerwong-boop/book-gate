@@ -2,15 +2,18 @@
 # -*- coding: utf-8 -*-
 """bookgate.pdfx —— PDF 取文：把一本 PDF 变成"章 + 干净段落"。
 
-PDF 没有段落这个概念，只有一行行文字。直接按行翻译会得到满地断句，
-所以这一步必须做四件事：
-1. 用文字块（block）而不是行（line）当段落——PyMuPDF 会给出接近段落的块。
-2. 拆词连字符接回去（transla- tion → translation）。
-3. 页眉页脚、页码按"跨页重复"和"位置在边缘"两条规则删掉。
-4. 分章：优先用 PDF 自带目录（TOC）；没有就按字号找标题。
+PDF 没有段落，只有一行行字。直接按行翻译会得到满地断句；只按块又常把整页并成
+一个"巨段"。所以这里按行重建段落：
 
-扫描件（没有文字层）直接报错并说明要先 OCR——不猜、不硬转。
-依赖 PyMuPDF（pip install 'bookgate[pdf]'），没有它时退回 pdftotext，再没有就报错。
+1. 连字（ﬁ ﬂ ﬃ）、软连字符、零宽字符、造字残留 \\x01 先归一
+2. 行尾断词接回（transla-/tion）；**复合词保留连字符**（left-to-/right）——
+   靠系统词典判断：前后两截都是词就留连字符，否则当拆词
+3. 页眉页脚按"跨页重复 + 位于页边"删；页码按形状删；目录页整页丢
+4. 按行距（>1.6×中位）与首行缩进重切段落——块被并成上千字的巨段时这是唯一出路
+5. 脚注按字号（正文 −13%）+ 落在页下半 → 挪到章末，免得插进正文中间毁语义
+6. 双栏按 x 坐标先分栏再排序（按内容流顺序会左右交错）
+7. 分章：书签目录 → 字号；第一个标题之前的封面/摘要/前言不许丢
+8. 加密 PDF、扫描件都给明确处置方式，不静默产出空文
 """
 from __future__ import annotations
 
@@ -22,82 +25,417 @@ import subprocess
 CJK = re.compile(r"[\u4e00-\u9fa5]")
 ROMAN = re.compile(r"^[ivxlcdm]{1,7}$", re.I)
 PAGENO = re.compile(r"^[-–—\s]*\d{1,4}[-–—\s]*$")
-LEADER = re.compile(r"\.{4,}\s*\d+\s*$")        # 目录的点引导线：标题……282
+LEADER = re.compile(r"\.{4,}\s*\d+\s*$")           # 目录点引导线：标题……282
+LEADER_ANY = re.compile(r"\.{4,}")                  # 任何 4 个以上的点：目录引导线，
+#                                                      正文里不会出现（省略号是 … 或 ...）
 PAGE_MARK = re.compile(r"^(page|p\.)\s*\d+$", re.I)
-HEADER_ZONE = 70          # 页面上下各 70pt 视为页眉页脚区
+HEADER_ZONE = 70                                   # 页面上下的页眉页脚区（pt）
 
+LIGATURES = {"\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\ufb03": "ffi",
+             "\ufb04": "ffl", "\ufb05": "st", "\ufb06": "st", "\u2011": "-"}
+JUNK = {"\u00ad": "", "\u200b": "", "\u200c": "", "\u200d": "", "\ufeff": "",
+        "\x01": "·", "\u00a0": " "}
+
+_WORDS: set[str] | None = None
+
+
+# ---------------------------------------------------------------- 基础工具
 
 def _need_fitz():
     try:
-        import fitz  # noqa: F401
+        import fitz
         return fitz
     except ImportError:
         return None
 
 
+def _dict_words() -> set[str]:
+    """系统词典（/usr/share/dict/words）。没有就返回空集，退化为"一律接回"。"""
+    global _WORDS
+    if _WORDS is None:
+        _WORDS = set()
+        for p in ("/usr/share/dict/words", "/usr/share/dict/american-english"):
+            if os.path.exists(p):
+                try:
+                    with open(p, encoding="utf-8", errors="ignore") as f:
+                        _WORDS = {w.strip().lower() for w in f if 1 < len(w.strip()) < 30}
+                except OSError:
+                    _WORDS = set()
+                break
+    return _WORDS
+
+
+def norm(text: str) -> str:
+    for k, v in LIGATURES.items():
+        text = text.replace(k, v)
+    for k, v in JUNK.items():
+        text = text.replace(k, v)
+    return re.sub(r"[ \t]+", " ", text).strip()
+
+
+def _join(prev: str, nxt: str) -> str:
+    """接两行：中文不加空格；行尾连字符按词典判断是拆词还是复合词。"""
+    a, b = prev.rstrip(), nxt.lstrip()
+    if not a:
+        return b
+    if not b:
+        return a
+    if a.endswith("-"):
+        dic = _dict_words()
+        frag = re.split(r"[\s\-]", a[:-1])[-1] if a[:-1].strip() else ""
+        head = re.match(r"[A-Za-z]+", b)
+        if frag and head:
+            joined = (frag + head.group(0)).lower()
+            if not dic:
+                return a[:-1] + b
+            # 接上后是真词 → 是排版拆词（transla-/tion）；
+            # 接上不是词、带连字符才是（left-to-/right、well-/known）
+            if joined in dic:
+                return a[:-1] + b
+            if f"{frag.lower()}-{head.group(0).lower()}" in dic:
+                return a + b
+            if frag.lower() in dic and head.group(0).lower() in dic:
+                return a + b        # 两截都是词 → 复合词（well-/known）
+        return a[:-1] + b
+    if CJK.match(a[-1]) and CJK.match(b[0]):
+        return a + b
+    return a + " " + b
+
+
 def _join_lines(lines: list[str]) -> str:
-    """把一个块里的多行接成一段：中文不加空格，英文加空格，连字符拆词接回去。"""
     out = ""
     for ln in lines:
-        ln = ln.strip()
-        if not ln:
+        ln = norm(ln)
+        if ln:
+            out = _join(out, ln) if out else ln
+    return out
+
+
+# ---------------------------------------------------------------- 取行与段落
+
+def _page_lines(page) -> list[dict]:
+    """一页拆成行（带字号、坐标、页面尺寸），后续判断都基于行。"""
+    out = []
+    w, h = page.rect.width, page.rect.height
+    for blk in page.get_text("dict")["blocks"]:
+        if blk.get("type") != 0:
             continue
-        if not out:
-            out = ln
+        for line in blk.get("lines", []):
+            spans = [s for s in line.get("spans", []) if s.get("text", "").strip()]
+            if not spans:
+                continue
+            text = norm("".join(s["text"] for s in spans))
+            if not text:
+                continue
+            sizes = [s["size"] for s in spans]
+            out.append({
+                "text": text,
+                "x0": min(s["bbox"][0] for s in spans),
+                "x1": max(s["bbox"][2] for s in spans),
+                "y0": min(s["bbox"][1] for s in spans),
+                "y1": max(s["bbox"][3] for s in spans),
+                "size": max(set(sizes), key=sizes.count),
+                "w": w, "h": h,
+                "bold": any("bold" in s.get("font", "").lower() for s in spans),
+            })
+    return out
+
+
+def _body_size(lines: list[dict]) -> float:
+    """正文字号：按字符数加权取众数，比按行数取众数更抗小标题干扰。"""
+    weight: dict[float, int] = {}
+    for ln in lines:
+        s = round(ln["size"], 1)
+        weight[s] = weight.get(s, 0) + len(ln["text"])
+    return max(weight, key=weight.get) if weight else 0.0
+
+
+def _columns(lines: list[dict]) -> list[list[dict]]:
+    """按 x 坐标分 1–2 栏并按(y,x)排序。双栏书里左右交错是最难发现的错。"""
+    if not lines:
+        return []
+    w = lines[0]["w"]
+    mid = w / 2
+    left = [ln for ln in lines if ln["x0"] < mid - 8]
+    right = [ln for ln in lines if ln["x0"] >= mid - 8]
+    r_chars = sum(len(x["text"]) for x in right)
+    all_chars = sum(len(x["text"]) for x in lines)
+    if len(right) >= 3 and r_chars / max(all_chars, 1) >= 0.25:
+        return [sorted(left, key=lambda x: (x["y0"], x["x0"])),
+                sorted(right, key=lambda x: (x["y0"], x["x0"]))]
+    return [sorted(lines, key=lambda x: (x["y0"], x["x0"]))]
+
+
+def _paragraphs(lines: list[dict], body: float, pos: bool = False) -> list:
+    """按行距与缩进切段。学术/双栏排版里一块就是一整页，必须重切。"""
+    if not lines:
+        return []
+    gaps = [lines[i]["y0"] - lines[i - 1]["y1"] for i in range(1, len(lines))]
+    gaps = sorted(g for g in gaps if g > -2)
+    median = gaps[len(gaps) // 2] if gaps else body * 0.3
+    limit = max(median * 1.6, body * 0.9)
+
+    # 左边界取"最常见的 x0"（= 版面左缘）。拿上一行 x0 当基准会把
+    # 首行缩进的段落整段拆成一行一段——实测 610 段、中位段长 16 字就是这么来的。
+    from collections import Counter
+    xs = Counter(round(ln["x0"]) for ln in lines)
+    margin = xs.most_common(1)[0][0] if xs else 0
+
+    paras, cur, prev, top = [], "", None, 0.0
+    for ln in lines:
+        text = ln["text"].strip()
+        if not text:
             continue
-        if out.endswith("-") and len(out) > 1 and out[-2].isalpha() and ln[:1].islower():
-            out = out[:-1] + ln                      # transla- / tion
-        elif CJK.match(out[-1]) and CJK.match(ln[0]):
-            out += ln
+        if not cur:
+            cur, prev, top = text, ln, ln["y0"]
+            continue
+        gap = ln["y0"] - prev["y1"]
+        new_indent = ln["x0"] > margin + body * 0.8
+        size_jump = ln["size"] > prev["size"] * 1.15        # 只有变大才算标题
+        if gap > limit or new_indent or size_jump:
+            paras.append((cur, top) if pos else cur)
+            cur, top = text, ln["y0"]
         else:
-            out += " " + ln
-    return re.sub(r"\s+", " ", out).strip()
+            cur = _join(cur, text)
+        prev = ln
+    if cur:
+        paras.append((cur, top) if pos else cur)
+    paras = [p for p in paras if (p[0] if pos else p).strip()]
+    return _split_huge(_merge_bare_numbers(paras, pos), pos)
 
 
-def _page_blocks(page, fitz) -> list[dict]:
-    h = page.rect.height
-    blocks = []
-    for b in page.get_text("blocks"):
-        x0, y0, x1, y1, text = b[0], b[1], b[2], b[3], b[4]
-        if not text.strip():
+def _merge_bare_numbers(paras: list, pos: bool) -> list:
+    """单独一个 "2" 后面跟着标题 → "2 标题"。章节号不是页码，别当噪声删。"""
+    out: list = []
+    i = 0
+    while i < len(paras):
+        text = paras[i][0] if pos else paras[i]
+        nxt = (paras[i + 1][0] if pos else paras[i + 1]) if i + 1 < len(paras) else ""
+        if re.fullmatch(r"\d{1,2}", text.strip()) and 2 < len(nxt) < 90 and not END_OK.search(nxt):
+            merged = f"{text.strip()} {nxt.strip()}"
+            out.append((merged, paras[i][1]) if pos else merged)
+            i += 2
+        else:
+            out.append(paras[i])
+            i += 1
+    return out
+
+
+def _split_huge(paras: list, pos: bool, limit: int = 2500) -> list:
+    """超长段切开（按句号）。3000 字一段进模型，中间必被截断或丢句。"""
+    out: list = []
+    for item in paras:
+        text = item[0] if pos else item
+        if len(text) <= limit:
+            out.append(item)
             continue
-        lines = [ln for ln in text.splitlines() if ln.strip()]
-        sizes = []
-        for blk in page.get_text("dict")["blocks"]:
-            for line in blk.get("lines", []):
-                for span in line.get("spans", []):
-                    if span["text"].strip() and y0 - 2 <= span["bbox"][1] <= y1 + 2:
-                        sizes.append(round(span["size"], 1))
-        blocks.append({"text": _join_lines(lines),
-                       "y0": y0, "y1": y1, "h": h,
-                       "edge": y0 < HEADER_ZONE or y1 > h - HEADER_ZONE,
-                       "size": max(sizes) if sizes else 0})
-    return blocks
+        buf = ""
+        for sent in re.split(r"(?<=[。！？.!?])", text):
+            if len(buf) + len(sent) > limit and buf:
+                out.append((buf, item[1]) if pos else buf)
+                buf = sent
+            else:
+                buf += sent
+        if buf:
+            out.append((buf, item[1]) if pos else buf)
+    return out
 
 
-def _drop_running_heads(pages: list[list[dict]]) -> None:
-    """跨页重复的边缘短行 = 页眉页脚/书名，删掉。页码单独按形状删。"""
+def _page_tables(lines: list[dict], body: float) -> tuple[list[dict], list[dict]]:
+    """按"同一水平线上的多段短文字"识别表格行，整段摘出来。
+
+    为什么不用 find_tables：它在这种无框线学术表格上只认出一半，剩下的一半会被
+    拆成几十个"段"——实测一篇 16 页论文里 500 多个碎片，段落中位数掉到 6 个字。
+    同一 y 上并排 ≥3 段且都很短，就是表格行；连续的行合成一个块，行内用 " | " 连。
+    """
+    rows: dict[int, list[dict]] = {}
+    for ln in lines:
+        rows.setdefault(int(round(ln["y0"] / 3.0)), []).append(ln)
+
+    table_rows, used = [], set()
+    for key in sorted(rows):
+        cells = sorted(rows[key], key=lambda x: x["x0"])
+        if len(cells) >= 3 and all(len(c["text"]) <= 32 for c in cells):
+            table_rows.append((cells[0]["y0"], cells))
+            used.update(id(c) for c in cells)
+
+    blocks, run = [], []
+    for y0, cells in table_rows:
+        if run and y0 - run[-1][0] > max(14.0, body * 1.6):
+            if len(run) >= 2:
+                blocks.append(run)
+            run = []
+        run.append((y0, cells))
+    if len(run) >= 2:
+        blocks.append(run)
+
+    tables = [{"y0": b[0][0],
+               "text": "\n".join(" | ".join(c["text"] for c in cells) for _, cells in b)}
+              for b in blocks]
+    in_table = {id(c) for b in blocks for _, cells in b for c in cells}
+    return tables, [ln for ln in lines if id(ln) not in in_table]
+
+
+def _split_footnotes(lines: list[dict], body: float):
+    """字号比正文小 13% 且落在页下半 → 脚注。留在原位会插进正文毁语义。"""
+    notes, keep = [], []
+    for ln in lines:
+        small = body and ln["size"] <= body * 0.87
+        low = ln["y0"] > ln["h"] * 0.55
+        numbered = bool(re.match(r"^[\[(]?\d{1,3}[)\].]?\s", ln["text"]))
+        if small and low and (numbered or ln["text"].startswith(("注", "*", "†"))):
+            notes.append(ln)
+        else:
+            keep.append(ln)
+    return keep, notes
+
+
+def _drop_noise(pages: list[list[dict]]) -> list[list[dict]]:
+    """删页眉页脚、页码、目录点线；目录页整页丢。"""
     from collections import Counter
     counter = Counter()
-    for blocks in pages:
-        for b in blocks:
-            if b["edge"] and len(b["text"]) < 80:
-                counter[b["text"]] += 1
-    running = {t for t, c in counter.items() if c >= max(2, len(pages) * 0.3)}
-    # 目录页：点引导线成串出现，整页不是正文（实测某本双语 PDF 目录占 20 页）
-    for blocks in pages:
-        if sum(1 for b in blocks if LEADER.search(b["text"])) >= 4:
-            blocks.clear()
-    for blocks in pages:
+    for lines in pages:
+        for ln in lines:
+            t = ln["text"].strip()
+            if _is_edge(ln) and len(t) <= 80:
+                counter[t] += 1
+    running = {t for t, c in counter.items() if c >= max(2, len(pages) * 0.25)}
+    # 目录页：没有点引导线、但整页都是"标题+页码"的行（实测中文书目录就是这样）
+    tocish = set()
+    for idx, lines in enumerate(pages):
+        if not lines:
+            continue
+        # 只认结构信号：整页都是"标题 + 页码"的行。别认"目录/Contents"这类字样——
+        # 页眉里就印着 Table of Contents 的书，会把 433/440 页全当目录丢掉（实测踩过）
+        ends_num = sum(1 for ln in lines if re.search(r"\d{1,4}\s*$", ln["text"]))
+        if len(lines) >= 8 and ends_num >= len(lines) * 0.5:
+            tocish.add(idx)
+
+    out = []
+    for idx, lines in enumerate(pages):
+        if idx in tocish or sum(1 for ln in lines if LEADER_ANY.search(ln["text"])) >= 4:
+            out.append([])                                  # 目录页
+            continue
         keep = []
-        for b in blocks:
-            t = b["text"].strip()
-            if b["edge"] and (t in running or PAGENO.match(t) or ROMAN.match(t)):
+        for ln in lines:
+            t = ln["text"].strip()
+            # 反复出现的极短行（书名、章名、单字页眉）不管位置一律删：
+            # 实测中文书页眉是"河""山"两个单字，位置在 15% 边线附近，靠页边判断漏掉 59 处
+            if t in running and len(t) <= 12:
                 continue
-            if PAGE_MARK.match(t) or (LEADER.search(t) and len(t) < 200):
+            if _is_edge(ln) and (t in running or PAGENO.match(t)
+                                 or ROMAN.match(t) or PAGE_MARK.match(t)):
                 continue
-            keep.append(b)
-        blocks[:] = keep
+            if PAGE_MARK.match(t) or (LEADER_ANY.search(t) and len(t) < 200):
+                continue
+            keep.append(ln)
+        out.append(keep)
+    return out
+
+
+def _is_edge(ln: dict) -> bool:
+    """页边：上下各 15%（不小于 70pt）。固定 70pt 会漏掉 708pt 高页面上 68pt 的书名，
+    实测一本中文书因此留下 64 处"河山"页眉。"""
+    zone = max(HEADER_ZONE, ln["h"] * 0.15)
+    return ln["y0"] < zone or ln["y1"] > ln["h"] - zone
+
+
+# ---------------------------------------------------------------- 分章
+
+END_OK = re.compile(r"[。！？…”』」.!?;:;\"'）)]\s*$")
+
+
+def _stitch(per_page_paras: list[list[str]]) -> None:
+    """页边界会把一句话切成两段：上一页末段没句末标点、下一页首段接着写，就接回去。
+
+    实测一本中文书 47% 的段落不以句号结尾，一半是这种页断裂缝——不缝，
+    译出来每页开头都是半句话。
+    """
+    prev = None
+    for paras in per_page_paras:
+        if not paras:
+            continue
+        if prev is not None and prev:
+            last, first = prev[-1], paras[0]
+            if re.fullmatch(r"\d{1,2}", last.strip()) and 2 < len(first) < 90:
+                prev[-1] = f"{last.strip()} {first.strip()}"        # "2" + "Related Work"
+                paras.pop(0)
+            elif (not END_OK.search(last) and len(first) > 15
+                  and re.match(r"[a-z\u4e00-\u9fa5]", first)):
+                prev[-1] = _join(last, first)
+                paras.pop(0)
+        if paras:
+            prev = paras
+
+
+def _heads_from_toc(doc, npages: int, lo: int = 0) -> list[tuple[int, str]]:
+    """书签页码是绝对页号；--pages 截取后要减掉起点，否则章边界全错位。"""
+    toc = doc.get_toc() or []
+    if len(toc) < 2:
+        return []
+    out = []
+    for t in toc:
+        pi = t[2] - 1
+        if lo <= pi < lo + npages:
+            out.append((pi - lo, t[1].strip()))
+    return out
+
+
+def _heads_from_size(pages: list[list[dict]], body: float) -> list[tuple[int, str]]:
+    heads = []
+    for pi, lines in enumerate(pages):
+        for ln in lines:
+            t = ln["text"].strip()
+            if (body and ln["size"] >= body * 1.18 and 2 < len(t) <= 80
+                    and not t.endswith((".", ",", "。", "，", "、", "；", ":", "?", "!"))):
+                heads.append((pi, t))
+                break                                       # 每页只取一个标题
+    return heads
+
+
+def _chapters(heads: list[tuple[int, str]], npages: int,
+              pages: list[list[dict]]) -> list[tuple[str, int, int]]:
+    if not heads:
+        heads = [(0, "正文")]
+    heads = sorted(heads, key=lambda x: x[0])
+    if heads[0][0] > 0:
+        heads.insert(0, (0, "前置"))          # 第一个标题之前的封面/摘要/前言不能丢
+    chapters = []
+    for i, (start, title) in enumerate(heads):
+        end = heads[i + 1][0] - 1 if i + 1 < len(heads) else npages - 1
+        chapters.append((title, start, max(start, end)))
+
+    if len(chapters) > 8:                     # 碎章合并（章数多时才做）
+        merged: list[list] = []
+        for title, s, e in chapters:
+            size = sum(len(ln["text"]) for pi in range(s, e + 1) for ln in pages[pi])
+            prev = sum(len(ln["text"]) for pi in range(merged[-1][1], merged[-1][2] + 1)
+                       for ln in pages[pi]) if merged else 0
+            if merged and (size < 1200 or prev < 1200):
+                merged[-1][2] = e
+            else:
+                merged.append([title, s, e])
+        chapters = [(t, s, e) for t, s, e in merged]
+
+    if len(chapters) > max(40, npages // 4):  # 章数离谱 → 按页均分
+        per = max(8, npages // 40)
+        chapters = [(f"第 {k // per + 1} 部分（原书第 {k + 1}–{min(k + per, npages)} 页）",
+                     k, min(k + per - 1, npages - 1))
+                    for k in range(0, npages, per)]
+    return chapters
+
+
+# ---------------------------------------------------------------- 纯文本退路 / OCR
+
+def _parse_range(spec: str, total: int) -> tuple[int, int]:
+    """'1-30' → (0, 29)；空 → 全书。先试 10 页看 OCR 质量，再决定跑整本。"""
+    if not spec:
+        return 0, total - 1
+    m = re.match(r"^(\d+)\s*[-–]\s*(\d+)$", spec.strip())
+    if not m:
+        raise SystemExit("--pages 要写成 1-30 这种页码区间")
+    lo, hi = int(m.group(1)), int(m.group(2))
+    return max(0, lo - 1), min(total - 1, hi - 1)
 
 
 def _ocr_page(page, cache_dir: str, idx: int, lang: str, dpi: int) -> str:
@@ -108,7 +446,7 @@ def _ocr_page(page, cache_dir: str, idx: int, lang: str, dpi: int) -> str:
     try:
         tp = page.get_textpage_ocr(language=lang, dpi=dpi, full=False)
         text = page.get_text("text", textpage=tp)
-    except Exception as e:                    # noqa: BLE001 —— 缺 tesseract 等环境问题要说清楚
+    except Exception as e:                    # noqa: BLE001
         raise SystemExit(
             f"OCR 失败：{e}\n需要 tesseract（brew install tesseract tesseract-lang），"
             f"并确认装了 {lang} 语言包。")
@@ -118,10 +456,9 @@ def _ocr_page(page, cache_dir: str, idx: int, lang: str, dpi: int) -> str:
 
 
 def _ocr_paragraphs(text: str) -> list[str]:
-    """OCR 出来是一行行碎字，按行尾标点和缩进并回段落。"""
-    lines = [ln.strip() for ln in text.splitlines()]
+    """OCR 出来是一行行碎字，按行尾标点和空行并回段落。"""
     paras, cur = [], ""
-    for ln in lines:
+    for ln in (x.strip() for x in text.splitlines()):
         if not ln:
             if cur:
                 paras.append(cur)
@@ -129,7 +466,7 @@ def _ocr_paragraphs(text: str) -> list[str]:
             continue
         if PAGENO.match(ln) or ROMAN.match(ln):
             continue
-        cur = _join_lines([cur, ln]) if cur else ln
+        cur = _join_lines([cur, ln]) if cur else norm(ln)
         if re.search(r"[。！？…”』」]\s*$", ln) and len(cur) > 80:
             paras.append(cur)
             cur = ""
@@ -138,25 +475,13 @@ def _ocr_paragraphs(text: str) -> list[str]:
     return [p for p in paras if len(p) > 15]
 
 
-def _parse_range(spec: str, total: int) -> tuple[int, int]:
-    """'1-30' → (0, 29)；空 → 全书。方便先试 20 页看 OCR 质量，再决定跑不跑整本。"""
-    if not spec:
-        return 0, total - 1
-    m = re.match(r"^(\d+)\s*[-–]\s*(\d+)$", spec.strip())
-    if not m:
-        raise SystemExit("--pages 要写成 1-30 这种页码区间")
-    lo, hi = int(m.group(1)), int(m.group(2))
-    return max(0, lo - 1), min(total - 1, hi - 1)
-
-
-def _extract_ocr(path: str, root: str, doc, fitz, lo: int, hi: int,
+def _extract_ocr(path: str, root: str, doc, lo: int, hi: int,
                  lang: str, dpi: int, chunk_chars: int = 15000) -> dict:
-    """扫描件：逐页 OCR → 并段 → 按字数分章。慢，所以每页结果都缓存。"""
-    cache_dir = os.path.join(root, ".ocr", re.sub(r"[^\w\-]+", "_", os.path.basename(path))[:40])
+    cache_dir = os.path.join(root, ".ocr",
+                             re.sub(r"[^\w\-]+", "_", os.path.basename(path))[:40])
     paras: list[str] = []
     for i in range(lo, hi + 1):
-        text = _ocr_page(doc[i], cache_dir, i, lang, dpi)
-        got = _ocr_paragraphs(text)
+        got = _ocr_paragraphs(_ocr_page(doc[i], cache_dir, i, lang, dpi))
         paras.extend(got)
         if (i - lo) % 10 == 0:
             print(f"  OCR {i + 1}/{hi + 1} 页，累计 {len(paras)} 段", flush=True)
@@ -180,133 +505,13 @@ def _extract_ocr(path: str, root: str, doc, fitz, lo: int, hi: int,
     for title, parts in chapters:
         name = f"{len(book):02d}.txt"
         body = "\n\n".join(parts)
-        open(os.path.join(root, "src", name), "w").write(f"{title}\n\n{body}")
+        open(os.path.join(root, "src", name), "w", encoding="utf-8").write(f"{title}\n\n{body}")
         book.append({"i": len(book), "file": name, "title": title, "paras": len(parts),
                      "words": len(re.findall(r"[A-Za-z][A-Za-z'\-]+", body)),
-                     "chars": len(body), "pages": 0})
+                     "chars": len(body)})
     json.dump(book, open(os.path.join(root, "book.json"), "w"), ensure_ascii=False, indent=1)
     return {"chapters": len(book), "chars": sum(b["chars"] for b in book),
             "pages": hi - lo + 1, "engine": f"tesseract:{lang}"}
-
-
-def extract_pdf(path: str, root: str, ocr: bool = False, ocr_lang: str = "chi_sim+eng",
-                ocr_dpi: int = 220, pages: str = "") -> dict:
-    fitz = _need_fitz()
-    if fitz is None:
-        return _extract_pdftotext(path, root)
-
-    doc = fitz.open(path)
-    lo, hi = _parse_range(pages, len(doc))
-    pages_data, chars = [], 0
-    for page in doc:
-        blocks = _page_blocks(page, fitz)
-        pages_data.append(blocks)
-        chars += sum(len(b["text"]) for b in blocks)
-    if chars < len(doc) * 40:
-        if not ocr:
-            raise SystemExit(
-                f"这个 PDF 没有文字层（{len(doc)} 页只有 {chars} 个字符），是扫描件或图片版。\n"
-                "两种办法：\n"
-                "  1) 让 bookgate 直接 OCR（需要 tesseract）："
-                "bookgate extract 书.pdf --root mybook --ocr\n"
-                "  2) 先自己 OCR 成文字层：ocrmypdf --language chi_sim+eng 输入.pdf 输出.pdf"
-                "，再 extract 一次（之后可删 PDF，纯文本更快）")
-        return _extract_ocr(path, root, doc, fitz, lo, hi, ocr_lang, ocr_dpi)
-
-    pages = pages_data[lo:hi + 1] if (lo, hi) != (0, len(pages_data) - 1) else pages_data
-    _drop_running_heads(pages)
-
-    all_sizes = [b["size"] for blocks in pages for b in blocks if b["text"]]
-    body_size = max(set(all_sizes), key=all_sizes.count) if all_sizes else 0
-
-    # 分章：先按 TOC，再按字号。按"块"定位，才能一章结束在同一页中间
-    toc = doc.get_toc() or []
-    heads: list[tuple[int, int, str]] = []          # (page, block_idx, title)
-    if len(toc) >= 2:
-        for t in toc:
-            pi = t[2] - 1
-            if 0 <= pi < len(pages):
-                heads.append((pi, -1, t[1].strip()))
-    if not heads:
-        for pi, blocks in enumerate(pages):
-            for bi, b in enumerate(blocks):
-                t = b["text"].strip()
-                if (body_size and b["size"] >= body_size * 1.18 and 2 < len(t) <= 60
-                        and not t.endswith((".", ",", "。", "，"))):
-                    heads.append((pi, bi, t))
-    if not heads:
-        heads = [(0, -1, "正文")]
-
-    def collect(start: tuple[int, int], end: tuple[int, int] | None) -> list[str]:
-        sp, sb = start
-        ep, eb = (end if end else (len(pages), 0))
-        out = []
-        for pi in range(sp, len(pages)):
-            if pi > ep or (pi == ep and eb <= 0 and end):
-                break
-            for bi, b in enumerate(pages[pi]):
-                if pi == sp and bi <= sb:
-                    continue                       # 跳过标题块本身
-                if end and pi == ep and 0 <= eb <= bi:
-                    break
-                out.append(b["text"].strip())
-        return [x for x in out if x]
-
-    chapters = []
-    for i, (pi, bi, title) in enumerate(heads):
-        end = (heads[i + 1][0], heads[i + 1][1]) if i + 1 < len(heads) else None
-        parts = collect((pi, bi), end)
-        if any(p.strip() == title for p in parts):
-            parts = [p for p in parts if p.strip() != title]
-        chapters.append((title, parts))
-    if not chapters or not any(p for _, p in chapters):
-        raise SystemExit("PDF 里没有取到正文（可能整本都是图片或图表）。")
-
-    # 碎章合并：按字号找标题会把每个加粗小标题都当成章，
-    # 实测一份 440 页双语 PDF 被切成 518 章。按字数下限合并，宁可章少而完整。
-    merged: list[tuple[str, list[str]]] = []
-    for title, parts in (chapters if len(chapters) > 8 else []):
-        size = sum(len(x) for x in parts)
-        prev_size = sum(len(x) for x in merged[-1][1]) if merged else 0
-        if merged and (size < 1200 or prev_size < 1200):
-            ptitle, pparts = merged[-1]
-            merged[-1] = (ptitle, pparts + ([title] if title else []) + parts)
-        else:
-            merged.append((title, parts))
-    if len(chapters) > 8:
-        chapters = merged
-
-    # 章数离谱（>40 且超过每 4 页一章）说明标题识别把正文小标题全当章了，
-    # 这时按页数均分反而更可用：实测双语 PDF 被切成 409 章，无法作为"章"来读。
-    if len(chapters) > max(40, len(pages) // 4):
-        per = max(8, len(pages) // max(1, len(pages) // 40))
-        chunks: list[tuple[str, list[str]]] = []
-        for start in range(0, len(pages), per):
-            parts = [b["text"].strip() for pg in pages[start:start + per]
-                     for b in pg if b["text"].strip()]
-            if parts:
-                chunks.append((f"第 {len(chunks) + 1} 部分（原书第 {start + 1}–"
-                               f"{min(start + per, len(pages))} 页）", parts))
-        chapters = chunks
-
-    os.makedirs(os.path.join(root, "src"), exist_ok=True)
-    book = []
-    for i, (title, parts) in enumerate(chapters):
-        body = "\n\n".join(parts).strip()
-        if not body:
-            continue
-        name = f"{i:02d}.txt"
-        open(os.path.join(root, "src", name), "w").write(f"{title}\n\n{body}")
-        book.append({"i": len(book), "file": name, "title": title,
-                     "paras": len(parts),
-                     "words": len(re.findall(r"[A-Za-z][A-Za-z'\-]+", body)),
-                     "chars": len(body), "pages": 0})
-    if not book:
-        raise SystemExit("PDF 里没有取到正文（可能整本都是图片或图表）。")
-
-    json.dump(book, open(os.path.join(root, "book.json"), "w"), ensure_ascii=False, indent=1)
-    return {"chapters": len(book), "chars": sum(b["chars"] for b in book),
-            "pages": len(pages), "engine": "pymupdf"}
 
 
 def _extract_pdftotext(path: str, root: str) -> dict:
@@ -321,24 +526,100 @@ def _extract_pdftotext(path: str, root: str) -> dict:
     if sum(len(p) for p in pages) < len(pages) * 40:
         raise SystemExit("这个 PDF 没有文字层，是扫描件，先 OCR 再译。")
     os.makedirs(os.path.join(root, "src"), exist_ok=True)
-    book = []
-    chunk = 20
+    book, chunk = [], 20
     for i in range(0, len(pages), chunk):
         part = pages[i:i + chunk]
-        paras = []
-        for p in part:
-            for blk in re.split(r"\n\s*\n", p):
-                t = _join_lines(blk.splitlines())
-                if len(t) > 40:
-                    paras.append(t)
+        paras = [_join_lines(blk.splitlines()) for p in part
+                 for blk in re.split(r"\n\s*\n", p)]
+        paras = [p for p in paras if len(p) > 40]
         if not paras:
             continue
         name = f"{len(book):02d}.txt"
         title = f"第 {i // chunk + 1} 部分"
-        open(os.path.join(root, "src", name), "w").write(f"{title}\n\n" + "\n\n".join(paras))
+        open(os.path.join(root, "src", name), "w", encoding="utf-8").write(
+            f"{title}\n\n" + "\n\n".join(paras))
         book.append({"i": len(book), "file": name, "title": title, "paras": len(paras),
                      "words": len(re.findall(r"[A-Za-z][A-Za-z'\-]+", " ".join(paras))),
-                     "chars": sum(len(x) for x in paras), "pages": len(part)})
+                     "chars": sum(len(x) for x in paras)})
     json.dump(book, open(os.path.join(root, "book.json"), "w"), ensure_ascii=False, indent=1)
     return {"chapters": len(book), "chars": sum(b["chars"] for b in book),
             "pages": len(pages), "engine": "pdftotext"}
+
+
+# ---------------------------------------------------------------- 主流程
+
+def extract_pdf(path: str, root: str, ocr: bool = False, ocr_lang: str = "chi_sim+eng",
+                ocr_dpi: int = 220, pages: str = "", footnotes: str = "end") -> dict:
+    fitz = _need_fitz()
+    if fitz is None:
+        return _extract_pdftotext(path, root)
+
+    doc = fitz.open(path)
+    if doc.needs_pass:
+        raise SystemExit("这个 PDF 有打开密码。先解密（qpdf --decrypt 输入.pdf 输出.pdf）再抽。")
+    lo, hi = _parse_range(pages, len(doc))
+
+    all_lines = [_page_lines(page) for page in doc][lo:hi + 1]
+    body = _body_size([ln for lines in all_lines for ln in lines])
+    chars = sum(len(ln["text"]) for lines in all_lines for ln in lines)
+    if chars < len(doc) * 40:
+        if not ocr:
+            raise SystemExit(
+                f"这个 PDF 没有文字层（{len(doc)} 页只有 {chars} 个字符），是扫描件或图片版。\n"
+                "两种办法：\n"
+                "  1) 让 bookgate 直接 OCR（需要 tesseract）："
+                "bookgate extract 书.pdf --root mybook --ocr\n"
+                "  2) 先自己 OCR 成文字层：ocrmypdf --language chi_sim+eng 输入.pdf 输出.pdf")
+        return _extract_ocr(path, root, doc, lo, hi, ocr_lang, ocr_dpi)
+
+    cleaned = _drop_noise(all_lines)
+
+    per_page_paras: list[list[str]] = []
+    per_page_notes: list[list[str]] = []
+    for pi, lines in enumerate(cleaned):
+        kept, notes = _split_footnotes(lines, body) if footnotes != "inline" else (lines, [])
+        tables, kept = _page_tables(kept, body)
+        items = [(y0, p) for col in _columns(kept) for p, y0 in _paragraphs(col, body, pos=True)]
+        items += [(t["y0"], t["text"]) for t in tables]
+        items.sort(key=lambda x: x[0])
+        per_page_paras.append([t for _, t in items])
+        per_page_notes.append(_paragraphs(notes, body) if notes else [])
+
+    _stitch(per_page_paras)
+    for i, paras in enumerate(per_page_paras):      # 缝合后可能又冒出巨段
+        per_page_paras[i] = _split_huge(paras, pos=False)
+
+    heads = _heads_from_toc(doc, len(cleaned), lo) or _heads_from_size(cleaned, body)
+    chapters = _chapters(heads, len(cleaned), cleaned)
+
+    os.makedirs(os.path.join(root, "src"), exist_ok=True)
+    book = []
+    seen_titles = set()
+    for title, start, end in chapters:
+        parts: list[str] = []
+        notes: list[str] = []
+        for pi in range(start, min(end, len(per_page_paras) - 1) + 1):
+            for p in per_page_paras[pi]:
+                t = p.strip()
+                if t == title or (t in seen_titles):        # 章标题本身不进正文
+                    continue
+                parts.append(t)
+            notes.extend(per_page_notes[pi])
+        seen_titles.add(title.strip())
+        text = "\n\n".join(parts).strip()
+        if not text:
+            continue
+        if notes and footnotes != "drop":
+            text += "\n\n【注释】\n\n" + "\n\n".join(notes)
+        name = f"{len(book):02d}.txt"
+        open(os.path.join(root, "src", name), "w", encoding="utf-8").write(f"{title}\n\n{text}")
+        book.append({"i": len(book), "file": name, "title": title,
+                     "paras": len(parts) + len(notes),
+                     "words": len(re.findall(r"[A-Za-z][A-Za-z'\-]+", text)),
+                     "chars": len(text)})
+    if not book:
+        raise SystemExit("PDF 里没有取到正文（可能整本都是图片或图表）。")
+
+    json.dump(book, open(os.path.join(root, "book.json"), "w"), ensure_ascii=False, indent=1)
+    return {"chapters": len(book), "chars": sum(b["chars"] for b in book),
+            "pages": len(all_lines), "engine": "pymupdf"}

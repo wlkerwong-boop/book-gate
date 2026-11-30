@@ -80,7 +80,7 @@ def build_jobs(root: str, max_words: int = 1800) -> dict:
             paras = paras[1:]
         cur, curw, part = [], 0, 0
         for p in paras:
-            w = gates.word_len(p)
+            w = gates.tokens(p)
             if cur and curw + w > max_words:
                 jobs.append({"id": f'{ch["i"]:02d}-{part:02d}', "file": ch["i"], "part": part,
                              "paras": cur, "words": curw})

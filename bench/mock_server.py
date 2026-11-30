@@ -39,6 +39,9 @@ class Handler(BaseHTTPRequestHandler):
                 extra += "他说“这一句是占位引语”。"
             if re.search(r"\b(not|never|no|nothing|without|hardly)\b", sp, re.I):
                 extra += "原文这里的否定没有丢。"
+            nums = re.findall(r"\d[\d,\.]*", sp)
+            if nums and not re.search(r"\d", body):
+                extra += "原文里的数字：" + "、".join(nums[:8]) + "。"
             return body + extra
 
         content = "\n\n".join(size(sp) for sp in src_paras)

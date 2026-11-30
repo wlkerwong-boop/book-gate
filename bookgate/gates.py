@@ -80,6 +80,15 @@ def word_len(text: str) -> int:
     return len(WORD.findall(text))
 
 
+def tokens(text: str) -> int:
+    """长度单位：汉字按字算，西文按词算。只用 word_len 会把中文书量成"8 个词"。"""
+    return cjk_len(text) + word_len(text)
+
+
+def cjk_majority(text: str) -> bool:
+    return cjk_len(text) > word_len(text)
+
+
 def paragraphs(text: str) -> list[str]:
     return [p.strip() for p in re.split(r"\n\s*\n", (text or "").strip()) if p.strip()]
 
@@ -99,9 +108,12 @@ def check(src_paras: list[str], out, glossary: dict[str, str] | None = None) -> 
     if len(ps) != len(src_paras):
         errs.append(f"段数 {len(ps)}≠{len(src_paras)}")
 
-    src_words = sum(word_len(p) for p in src_paras)
-    ratio = cjk_len(out) / max(src_words, 1)
-    if not 0.9 <= ratio <= 3.0:
+    src_units = sum(tokens(p) for p in src_paras)
+    src_zh = cjk_majority(" ".join(src_paras[:20]))
+    out_units = cjk_len(out) if src_zh else cjk_len(out)
+    ratio = out_units / max(src_units, 1)
+    lo, hi = (0.5, 2.2) if src_zh else (0.9, 3.0)      # 中译中/中译外的合理区间不同
+    if not lo <= ratio <= hi:
         errs.append(f"字数比 {ratio:.2f}")
 
     if re.search(r"([A-Za-z]{3,}\s+){8,}", out):
@@ -114,9 +126,10 @@ def check(src_paras: list[str], out, glossary: dict[str, str] | None = None) -> 
         if nums(en) and not (nums(zh) or any(f in zh for x in nums(en) if len(x) <= 6
                                              for f in num_cn(x))):
             num_blank += 1
-        if NEG_EN.search(en) and not (NEG_ZH.search(zh) or NEG_ALT_ZH.search(zh)):
+        # 只查"外文进来、中文出去"这一种方向；中文源稿的否定在两边都难对齐，宁可不查
+        if not cjk_majority(en) and NEG_EN.search(en) and not (NEG_ZH.search(zh) or NEG_ALT_ZH.search(zh)):
             neg_miss += 1
-        ew = word_len(en)
+        ew = tokens(en)
         if ew > 25 and cjk_len(zh) < ew * 0.55:
             short += 1
         if set(ACRONYM.findall(en)) - set(ACRONYM.findall(zh)):

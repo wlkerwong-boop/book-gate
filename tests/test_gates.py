@@ -88,3 +88,14 @@ def test_style_drift_accepts_matching_rhythm():
           "说起走过的长路，说起他们留在身后的一切，一件也不曾落下。") * 25
     r = gates.style_drift(SRC_LONG, ok)
     assert r["ok"], r
+
+
+def test_cjk_source_length_unit():
+    zh = "这是一段中文原文，用来验证长度单位不会把中文书量成几个词。" * 20
+    assert gates.tokens(zh) > 300
+    assert gates.cjk_majority(zh)
+
+
+def test_cjk_source_ratio_not_flagged():
+    src = ["这是第一段中文原文，里面有不少汉字，用来验证字数比的区间。" * 3]
+    assert gates.check(src, src[0]) == []

@@ -21,7 +21,7 @@ import os
 import sys
 
 from . import (audit, check, duel, engines, epub, extract, gates, pdfx, providers,
-               report, translate, terms, voice)
+               report, translate, terms, voice, wizard)
 
 
 def _engine(a):
@@ -152,6 +152,10 @@ def cmd_build(a):
     print("qa:", epub.qa(a.out))
 
 
+def cmd_wizard(a):                            # 兜底：走不到这里，main 已提前分发
+    return wizard.main([])
+
+
 def cmd_providers(a):
     print(providers.describe())
 
@@ -236,6 +240,9 @@ def cmd_score(a):
 
 
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["wizard"]:               # 向导自己解析参数，别让外层先挑刺
+        return wizard.main(argv[1:])
     ap = argparse.ArgumentParser(prog="bookgate")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -297,6 +304,8 @@ def main(argv=None):
     p.add_argument("--provider", required=True); p.add_argument("--model")
     p.add_argument("--base-url"); p.add_argument("--api-key-env")
     p.set_defaults(func=cmd_init)
+    p = sub.add_parser("wizard", help="中文向导：选 AI、拖进一本书、出锅")
+    p.set_defaults(func=cmd_wizard)
     p = sub.add_parser("check"); p.add_argument("pdf"); p.add_argument("--root", required=True)
     p.add_argument("--truth", help="原文纯文本（可选），用来算丢字率")
     p.add_argument("--pages", default="", help="只抽了某几页时，只比这几页，如 30-70")
@@ -317,8 +326,8 @@ def main(argv=None):
     p.add_argument("--sub", default="out_voice"); p.set_defaults(func=cmd_score)
 
     a = ap.parse_args(argv)
-    a.func(a)
+    return a.func(a)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main() or 0)

@@ -1,0 +1,26 @@
+name: 报告问题
+description: 用的时候碰到问题了？告诉我们
+title: "[问题] "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 你用的是哪个版本
+      options: ["安卓 APK", "iPhone/iPad 网页版（PWA）", "电脑版"]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本号（如 v0.1.2，不确定可留空）
+  - type: textarea
+    id: detail
+    attributes:
+      label: 发生了什么（你做了什么、期望什么、实际什么样）
+    validations:
+      required: true
+  - type: textarea
+    id: book
+    attributes:
+      label: 涉及的书（书名/格式 EPUB·PDF·TXT 即可，不要上传书文件本身）

@@ -7,7 +7,7 @@ from zipfile import ZipFile
 
 import pytest
 
-from bookgate import cli, duel, engines, epub, extract, gates, translate, voice, wizard
+from bookgate import audit, cli, duel, engines, epub, extract, gates, translate, voice, wizard
 
 
 def make_jobs(root, count=1):
@@ -203,7 +203,10 @@ def test_build_requires_semantic_decision(tmp_path):
     engine.complete.return_value = '[{"n":1,"verdict":"same"}]'
     assert voice.semantic_guard(tmp_path, engine)["reverted"] == 0
     assert epub.assemble(tmp_path)[0]["paras"] == ["狐狸跃了 37 次。"]
+    audit.apply_fixes(tmp_path, [{"find": "跃了", "replace": "跳过了"}])
+    assert epub.assemble(tmp_path)[0]["paras"] == ["狐狸跳过了 37 次。"]
     (tmp_path / "out_voice/0.md").write_text("兔子跑了 37 次。")
+    audit.apply_fixes(tmp_path, [{"find": "跑了", "replace": "跑过了"}])
     with pytest.raises(ValueError, match="semantic"):
         epub.assemble(tmp_path)
 

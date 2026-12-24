@@ -49,8 +49,10 @@ def assemble(root: str, sub: str = "out_voice", min_len: int = 0) -> list[dict]:
                 missing.append(p["id"])
                 continue
             batch = gates.paragraphs(fp.read_text())
-            if fp.parent.name == "out_voice" and not voice.confirmed(original, fp, batch):
-                raise ValueError(f"批次 {p['id']} 尚未通过语义守门，请先运行 semantic")
+            if fp.parent.name == "out_voice":
+                old = gates.paragraphs(original.read_text()) if original.is_file() else []
+                if not old or not voice.confirmed(old, fp, batch):
+                    raise ValueError(f"批次 {p['id']} 尚未通过语义守门，请先运行 semantic")
             if not batch or ("paras" in p and len(batch) != len(p["paras"])):
                 missing.append(p["id"])
                 continue

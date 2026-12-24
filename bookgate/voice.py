@@ -107,10 +107,7 @@ def _verdicts(raw, size):
     return decisions
 
 
-def confirmed(source: Path, target: Path, batch: list[str]) -> bool:
-    if not source.is_file():
-        return False
-    old = gates.paragraphs(source.read_text())
+def confirmed(old: list[str], target: Path, batch: list[str]) -> bool:
     receipt = target.with_suffix(".semantic")
     return old == batch or (receipt.is_file() and receipt.read_text() == batch_digest(old, batch))
 

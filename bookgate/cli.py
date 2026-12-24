@@ -111,6 +111,8 @@ def cmd_duel(a):
     stats = duel.run(a.root, engines_list, judge=judge, concurrency=a.concurrency,
                      glossary=glossary, only=set(a.only.split(",")) if a.only else None)
     print("STATS", json.dumps(stats, ensure_ascii=False))
+    if stats["fail"]:
+        raise SystemExit(1)
 
 
 def cmd_voice(a):

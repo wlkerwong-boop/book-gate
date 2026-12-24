@@ -4,7 +4,9 @@ from pathlib import Path
 from unittest.mock import Mock
 from zipfile import ZipFile
 
-from bookgate import check, duel, engines, epub, translate, voice
+import pytest
+
+from bookgate import check, cli, duel, engines, epub, translate, voice
 
 
 def write_job(root):
@@ -30,7 +32,7 @@ def test_codex_does_not_reuse_previous_output(tmp_path, monkeypatch):
     assert not any(path.exists() for path in paths)
 
 
-def test_duel_rejects_all_failed_candidates(tmp_path):
+def test_duel_rejects_all_failed_candidates(tmp_path, monkeypatch):
     write_job(tmp_path)
     candidates = [Mock(), Mock()]
     for engine in candidates:
@@ -40,6 +42,11 @@ def test_duel_rejects_all_failed_candidates(tmp_path):
     assert stats["fail"] == 1 and stats["ok"] == 0
     assert not (tmp_path / "out/00-00.md").exists()
     assert not stats["wins"]
+
+    monkeypatch.setattr(cli, "_parse_engine_spec", lambda spec, root: candidates[0])
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["duel", "--root", str(tmp_path), "--engines", "a,b"])
+    assert exc.value.code == 1
 
     candidates[1].name = "second"
     candidates[1].complete.return_value = "狐狸跳了 37 次。"

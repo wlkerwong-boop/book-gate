@@ -171,7 +171,7 @@ def run(root: str, engines: list, judge=None, concurrency: int = 2,
     def work(job):
         jid = job["id"]
         dst = os.path.join(outdir, jid + ".md")
-        if os.path.exists(dst) and os.path.getsize(dst) > 100:
+        if os.path.isfile(dst):
             if not gates.check(job["paras"], open(dst).read(), glossary):
                 return jid, "skip", "-"
         prompt = prompt_for(job, rules, gl)
@@ -183,8 +183,8 @@ def run(root: str, engines: list, judge=None, concurrency: int = 2,
                 cands.append((e.name, ""))
         name, text, note = pick(job["paras"], cands, judge, glossary)
         errs = gates.check(job["paras"], text, glossary)
-        if errs and not text:
-            return jid, "FAIL 全引擎空输出", note
+        if errs:
+            return jid, "FAIL " + ";".join(errs[:3]), note
         tmp = dst + ".raw"
         open(tmp, "w").write(text)
         os.replace(tmp, dst)
@@ -193,7 +193,7 @@ def run(root: str, engines: list, judge=None, concurrency: int = 2,
                    "candidates": [{"engine": n, "chars": len(t or ""),
                                    "score": gates.score(t)["score"] if t else None} for n, t in cands]},
                   open(os.path.join(metadir, jid + ".json"), "w"), ensure_ascii=False, indent=1)
-        return jid, ("ok" if not errs else "ok-with-errs"), name
+        return jid, "ok", name
 
     def worker():
         while True:
@@ -205,7 +205,8 @@ def run(root: str, engines: list, judge=None, concurrency: int = 2,
             jid, res, winner = work(job)
             with lock:
                 stats["ok" if res.startswith("ok") else "skip" if res == "skip" else "fail"] += 1
-                stats["wins"][winner] = stats["wins"].get(winner, 0) + 1
+                if res == "ok":
+                    stats["wins"][winner] = stats["wins"].get(winner, 0) + 1
                 if verbose:
                     print(f"{jid} {res} ← {winner}  {int(time.time() - t0)}s", flush=True)
 

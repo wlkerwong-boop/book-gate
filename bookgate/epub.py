@@ -112,6 +112,8 @@ def build(root: str, out: str, title: str, author: str, lang: str = "zh-CN",
                       'media-type="image/jpeg" properties="cover-image"/>')
     else:
         cover_meta = ("", "")
+        spine.remove("cover")
+        del files["OEBPS/cover.xhtml"]
 
     manifest = "".join(f'<item id="{n}" href="{n}.xhtml" media-type="application/xhtml+xml"/>'
                        for n in spine) + \
@@ -127,7 +129,7 @@ def build(root: str, out: str, title: str, author: str, lang: str = "zh-CN",
                                   f'<dc:language>{lang}</dc:language>{cover_meta[0]}'
                                   f'<meta property="dcterms:modified">2026-01-01T00:00:00Z</meta></metadata>'
                                   f'<manifest>{manifest}</manifest>'
-                                  f'<spine toc="ncx"><itemref idref="cover"/>'
+                                  f'<spine toc="ncx">'
                                   + "".join(f'<itemref idref="{n}"/>' for n in spine) +
                                   '</spine></package>').encode()
     files["META-INF/container.xml"] = (b'<?xml version="1.0" encoding="utf-8"?>\n'

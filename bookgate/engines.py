@@ -15,6 +15,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import urllib.request
 
 NO_TOOLS = "严禁使用任何工具或联网查证。只做文本处理，直接输出结果，不要解释、不要代码块标记。\n\n"
@@ -60,13 +61,17 @@ class CLIEngine(Engine):
             tpl = tpl[:2] + ["-m", self.model] + tpl[2:]
         if self.model and self.kind in ("agy", "kimi"):
             tpl += ["--model", self.model] if self.kind == "agy" else []
-        tmp = os.path.join(self.workdir, ".bookgate_last.txt")
-        cmd = [t.replace("{workdir}", self.workdir).replace("{tmp}", tmp).replace("{prompt}", prompt)
-               for t in tpl]
         if tpl[-1] == "-":
-            r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=1800)
-            out = open(tmp).read() if os.path.exists(tmp) else r.stdout
+            with tempfile.TemporaryDirectory(dir=self.workdir) as tmpdir:
+                tmp = os.path.abspath(os.path.join(tmpdir, "output.txt"))
+                cmd = [t.replace("{workdir}", self.workdir).replace("{tmp}", tmp) for t in tpl]
+                r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=1800)
+                out = r.stdout
+                if os.path.isfile(tmp):
+                    with open(tmp) as f:
+                        out = f.read()
         else:
+            cmd = [t.replace("{prompt}", prompt) for t in tpl]
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
             out = r.stdout
         return _strip_fence(out)

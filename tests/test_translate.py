@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import tempfile
+from unittest.mock import Mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -50,6 +51,17 @@ def test_without_guard_no_retry():
     eng = StubEngine(n=1)
     translate.run(root, eng, concurrency=1, style_guard=False, verbose=False)
     assert len(eng.calls) == 1
+
+
+def test_style_retry_with_too_few_sentences_keeps_first_version(tmp_path):
+    job = {"id": "00-00", "paras": [LONG_EN * 10]}
+    (tmp_path / "jobs.json").write_text(json.dumps({"jobs": [job]}))
+    engine = Mock()
+    first = SPLIT_ZH * 16
+    engine.complete.side_effect = [first, LONG_ZH * 7]
+    stats = translate.run(tmp_path, engine, concurrency=1, style_guard=True)
+    assert stats["ok"] == 1 and engine.complete.call_count == 2
+    assert (tmp_path / "out/00-00.md").read_text() == first
 
 
 class EmptyOnce:

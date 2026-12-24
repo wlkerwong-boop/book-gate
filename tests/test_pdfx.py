@@ -70,6 +70,31 @@ def test_parse_range():
         pdfx._parse_range("abc", 10)
 
 
+@pytest.mark.parametrize("spec", ["0-1", "3-2", "11-20"])
+def test_invalid_page_interval(spec):
+    with pytest.raises(SystemExit):
+        pdfx._parse_range(spec, 10)
+
+
+def test_text_layer_threshold_uses_selected_pages(tmp_path):
+    path = tmp_path / "book.pdf"
+    with fitz.open() as doc:
+        for _ in range(5):
+            doc.new_page()
+        doc[2].insert_text((72, 200), "This selected page has enough readable text for extraction.")
+        doc.save(path)
+    info = pdfx.extract_pdf(str(path), str(tmp_path), pages="3-3")
+    assert info["pages"] == 1
+    assert "selected page" in (tmp_path / "src/00.txt").read_text()
+
+
+def test_hyphen_without_system_dictionary(monkeypatch):
+    monkeypatch.setattr(pdfx, "_WORDS", set())
+    assert pdfx._join("well-", "known") == "well-known"
+    assert pdfx._join("left-to-", "right") == "left-to-right"
+    assert pdfx._join("transla-", "tion") == "translation"
+
+
 def test_ocr_paragraphs_merges_broken_lines():
     ocr = ("而正确的说法应该正好相反。不管在别人面前还是在自己面前，一个人故意要掩饰的东西，"
            "包括他不自觉隐藏于内心的东西，其语言会令之昭示于天下。\n"

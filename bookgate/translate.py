@@ -124,7 +124,7 @@ def run(root: str, engine, concurrency: int = 3, rules: str = DEFAULT_RULES,
     def work(job: dict) -> tuple[str, str]:
         jid = job["id"]
         dst = os.path.join(outdir, jid + ".md")
-        if os.path.exists(dst) and os.path.getsize(dst) > 100:
+        if os.path.isfile(dst):
             if not gates.check(job["paras"], open(dst).read(), glossary):
                 return jid, "skip"
         t0 = time.time()
@@ -141,7 +141,7 @@ def run(root: str, engine, concurrency: int = 3, rules: str = DEFAULT_RULES,
                 alt = engine.complete(prompt_for(job, STYLE_HINT + rules, gl_text))
                 if not gates.check(job["paras"], alt, glossary):
                     d2 = gates.style_drift(src_text, alt, min_sent=8)
-                    if abs(d2["drift_pt"]) < abs(drift["drift_pt"]):
+                    if "drift_pt" in d2 and abs(d2["drift_pt"]) < abs(drift["drift_pt"]):
                         out, drift = alt, d2
                 note = f" style{drift['drift_pt']:+.1f}"
             else:

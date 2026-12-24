@@ -243,3 +243,15 @@ def test_empty_failed_workspace_allows_ocr_retry(tmp_path, monkeypatch):
         with pytest.raises(SystemExit, match=message):
             wizard.run_pipeline(str(book), "扫描件", "", {}, "", SimpleNamespace(ocr=ocr, yes=True))
     assert extract_stub.call_count == 2
+
+
+def test_cli_subprocess_quota_signal_stops_pending_jobs(tmp_path, monkeypatch):
+    make_jobs(tmp_path, 2)
+    result = subprocess.CompletedProcess([], 1, stdout="", stderr="quota exceeded")
+    run_command = Mock(return_value=result)
+    monkeypatch.setattr(subprocess, "run", run_command)
+    engine = engines.CLIEngine("kimi")
+    monkeypatch.setattr(cli, "_engine", lambda args: engine)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["translate", "--root", str(tmp_path), "--concurrency", "1"])
+    assert exc.value.code == 2 and run_command.call_count == 1

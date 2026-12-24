@@ -30,6 +30,13 @@ def _strip_fence(s: str) -> str:
     return s.strip()
 
 
+QUOTA_ERROR = re.compile(r"usage limit|rate limit|quota exceeded|too many requests", re.I)
+
+
+class QuotaExceeded(RuntimeError):
+    """引擎请求额度已耗尽。"""
+
+
 class Engine:
     name = "base"
 
@@ -75,6 +82,8 @@ class CLIEngine(Engine):
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
             out = r.stdout
         if r.returncode:
+            if any(QUOTA_ERROR.search(stream or "") for stream in (out, r.stdout, r.stderr)):
+                raise QuotaExceeded()
             raise RuntimeError(f"{self.kind} 退出码 {r.returncode}")
         return _strip_fence(out)
 

@@ -13,7 +13,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -21,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import gates
+from .engines import QUOTA_ERROR, QuotaExceeded
 
 
 DEFAULT_RULES = """你是给中文出版社做非虚构翻译的中译者。
@@ -153,6 +153,10 @@ def run_batches(jobs, concurrency, work, stats, verbose=True):
             return BatchResult("fail", "额度不足，未执行")
         try:
             result = work(job)
+        except QuotaExceeded:
+            if "quota" not in stats:
+                return BatchResult("fail", "额度不足")
+            result = BatchResult("quota")
         except (Exception, SystemExit) as exc:
             return BatchResult("fail", type(exc).__name__)
         if result.status == "quota":
@@ -196,7 +200,7 @@ def run(root: str, engine, concurrency: int = 3, rules: str = DEFAULT_RULES,
         out = engine.complete(prompt_for(job, rules, gl_text))
         if not (out or "").strip():                    # CLI 偶发空输出（额度抖动/会话异常）：重试一次
             out = engine.complete(prompt_for(job, rules, gl_text))
-        if re.search(r"usage limit|rate limit|quota exceeded|too many requests", out or "", re.I):
+        if QUOTA_ERROR.search(out or ""):
             return BatchResult("quota")
         errs = gates.check(job["paras"], out, glossary)
         src_text = "\n\n".join(job["paras"])
@@ -204,6 +208,8 @@ def run(root: str, engine, concurrency: int = 3, rules: str = DEFAULT_RULES,
             drift = gates.style_drift(src_text, out, min_sent=8)
             if not drift["ok"]:                      # 长句被劈碎：带补丁重译一次，取漂移小的那版
                 alt = engine.complete(prompt_for(job, STYLE_HINT + rules, gl_text))
+                if QUOTA_ERROR.search(alt or ""):
+                    return BatchResult("quota")
                 if not gates.check(job["paras"], alt, glossary):
                     d2 = gates.style_drift(src_text, alt, min_sent=8)
                     if "drift_pt" in d2 and abs(d2["drift_pt"]) < abs(drift["drift_pt"]):
@@ -217,6 +223,8 @@ def run(root: str, engine, concurrency: int = 3, rules: str = DEFAULT_RULES,
             n = len(job["paras"])
             out = engine.complete(prompt_for(job, rules, gl_text)
                                   + f"\n\n【提醒】上次输出段数不对。必须 {n} 段，段与段之间空一行，不许合并、不许拆分。")
+            if QUOTA_ERROR.search(out or ""):
+                return BatchResult("quota")
             errs = gates.check(job["paras"], out, glossary)
         if errs:
             open(os.path.join(faildir, f"{jid}.txt"), "w").write(out or "")

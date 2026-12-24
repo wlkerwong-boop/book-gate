@@ -87,9 +87,11 @@ def _join(prev: str, nxt: str) -> str:
         if frag and head:
             joined = (frag + head.group(0)).lower()
             if not dic:
-                # 没有系统词典时保留常见复合词前缀和多段连接词。
-                if frag.lower() in {"well", "self"} or re.search(
-                        r"-(to|of|in|and|by|on)-$", a, re.I):
+                # 无词典时仅保留明确的复合词和多段连接词，避免拆开 wellness 等。
+                compound = f"{frag}-{head.group(0)}".lower()
+                if compound in {"well-known", "well-being", "self-esteem", "self-aware"}:
+                    return a + b
+                if re.search(r"-(to|of|in|and|by|on)-$", a, re.I):
                     return a + b
                 return a[:-1] + b
             # 接上后是真词 → 是排版拆词（transla-/tion）；

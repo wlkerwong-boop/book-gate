@@ -91,6 +91,8 @@ def test_text_layer_threshold_uses_selected_pages(tmp_path):
 def test_hyphen_without_system_dictionary(monkeypatch):
     monkeypatch.setattr(pdfx, "_WORDS", set())
     assert pdfx._join("well-", "known") == "well-known"
+    assert pdfx._join("well-", "ness") == "wellness"
+    assert pdfx._join("self-", "ish") == "selfish"
     assert pdfx._join("left-to-", "right") == "left-to-right"
     assert pdfx._join("transla-", "tion") == "translation"
 

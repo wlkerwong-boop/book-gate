@@ -67,6 +67,11 @@ li li {width:24em; background:#f2f6fa}
 b {display:block; color:#12645b}
 ul:before,li:before,li:after {content:""; position:absolute; top:50%; width:1em}
 ul:before {left:0; border-top:var(--line)}
+@media(min-width:601px) {
+    h2 {position:sticky; top:.75em; bottom:.75em}
+    h2:after {content:""; position:absolute; top:50%; left:100%; width:1rem; border-top:var(--line)}
+    .tree>ul:before {display:none}
+}
 li:before {left:-1em; border-top:var(--line)}
 li:after {left:-1em; border-left:var(--line); top:-.31em; bottom:-.31em; width:0}
 li:first-child:after {top:50%}

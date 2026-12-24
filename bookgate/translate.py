@@ -124,7 +124,7 @@ def run(root: str, engine, concurrency: int = 3, rules: str = DEFAULT_RULES,
     def work(job: dict) -> tuple[str, str]:
         jid = job["id"]
         dst = os.path.join(outdir, jid + ".md")
-        if os.path.isfile(dst):
+        if os.path.exists(dst) and os.path.getsize(dst) > 100:
             if not gates.check(job["paras"], open(dst).read(), glossary):
                 return jid, "skip"
         t0 = time.time()

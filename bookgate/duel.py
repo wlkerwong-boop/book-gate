@@ -171,7 +171,7 @@ def run(root: str, engines: list, judge=None, concurrency: int = 2,
     def work(job):
         jid = job["id"]
         dst = os.path.join(outdir, jid + ".md")
-        if os.path.isfile(dst):
+        if os.path.exists(dst) and os.path.getsize(dst) > 100:
             if not gates.check(job["paras"], open(dst).read(), glossary):
                 return jid, "skip", "-"
         prompt = prompt_for(job, rules, gl)

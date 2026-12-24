@@ -55,14 +55,17 @@ def test_duel_rejects_all_failed_candidates(tmp_path, monkeypatch):
     assert (tmp_path / "out/00-00.md").read_text() == "狐狸跳了 37 次。"
 
 
-def test_short_valid_translation_is_reused(tmp_path):
+def test_short_stale_translation_is_replaced(tmp_path):
     write_job(tmp_path)
     (tmp_path / "out").mkdir()
-    (tmp_path / "out/00-00.md").write_text("狐狸跳了 37 次。")
+    path = tmp_path / "out/00-00.md"
     engine = Mock()
-    assert translate.run(tmp_path, engine)["skip"] == 1
-    assert duel.run(tmp_path, [engine])["skip"] == 1
-    engine.complete.assert_not_called()
+    engine.name = "stub"
+    engine.complete.return_value = "狐狸跳了 37 次。"
+    for run, backend in [(translate.run, engine), (duel.run, [engine])]:
+        path.write_text("兔子跑了 37 次。")
+        assert run(tmp_path, backend)["ok"] == 1
+        assert path.read_text() == "狐狸跳了 37 次。"
 
 
 def test_voice_resume_counts_skipped_batch(tmp_path):

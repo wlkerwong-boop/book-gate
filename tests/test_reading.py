@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from bookgate import cli, wizard
+from bookgate import cli, extract, reading, wizard
 
 
 @pytest.fixture
@@ -53,3 +53,58 @@ def test_missing_book_before_key(monkeypatch):
     monkeypatch.setattr(wizard, "get_key", Mock(side_effect=AssertionError))
     with pytest.raises(SystemExit, match="上传"):
         cli.main(["wizard", "--book", "missing.epub", "--yes"])
+
+
+class Reader:
+    def __init__(self, defect=None):
+        self.read = []
+        self.defect = defect
+
+    def complete(self, prompt):
+        material = json.loads(prompt.split("\n材料：", 1)[1])
+        if isinstance(material, str):
+            self.read.append(material)
+            return json.dumps(dict(summary=material[-10:], quote=material[:10]))
+        if isinstance(material, list):
+            return json.dumps({"summary": str(material[-1])[-50:]})
+        names = ["信任", "选择", "反馈", "习惯"] if "综合全书" in prompt else ["练习"]
+        refs = list(range(1, len(material["materials"]) + 1))
+        topics = [dict(title=name, plain="重复会更熟练", example="每天练琴",
+                       pitfall="不是一遍就会", refs=refs) for name in names]
+        if self.defect and "综合全书" in prompt:
+            self.defect(topics)
+        return json.dumps(dict(summary="练习带来改变", topics=topics))
+
+
+def test_all_chunks_then_book(tmp_path):
+    texts = ["开头" + "甲" * (reading.CHUNK * 9) + "中间"] + [f"末尾{i}" for i in range(9)]
+    extract.write_book("book", [(str(i), [s]) for i, s in enumerate(texts)], str(tmp_path / "src"))
+    engine = Reader()
+    result = reading.understand(tmp_path, "标题", engine)
+    assert "".join(engine.read) == "".join(texts)
+    assert result["topics"][0]["sources"] == list(range(1, 11))
+    assert len(result["chapters"][0]["parts"]) == 10
+    assert "末尾8" in reading.markdown(result)
+
+
+@pytest.mark.parametrize("defect", [
+    lambda rows: rows.pop(),
+    lambda rows: rows.extend(rows * 2),
+    lambda rows: rows[0].update(title=rows[1]["title"]),
+    lambda rows: rows[0].pop("pitfall"),
+    lambda rows: rows[0].update(refs=[999]),
+    lambda rows: [row.update(refs=[1]) for row in rows],
+])
+def test_incomplete_understanding_rejected(tmp_path, book, defect):
+    extract.from_text(book, str(tmp_path))
+    with pytest.raises(ValueError, match="校验失败"):
+        reading.understand(tmp_path, "书", Reader(defect))
+
+
+def test_unverified_quote_stops_before_synthesis(tmp_path, book):
+    extract.from_text(book, str(tmp_path))
+    engine = Mock()
+    engine.complete.return_value = '{"summary":"摘要","quote":"捏造"}'
+    with pytest.raises(ValueError, match="逐字"):
+        reading.understand(tmp_path, "书", engine)
+    assert engine.complete.call_count == 2

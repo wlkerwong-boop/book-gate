@@ -263,6 +263,8 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["wizard"]:               # 向导自己解析参数，别让外层先挑刺
         return wizard.main(argv[1:])
+    if argv[:1] == ["find"]:
+        return wizard.main(argv[1:], mode="find")
     ap = argparse.ArgumentParser(prog="bookgate")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -326,7 +328,8 @@ def main(argv=None):
     p.set_defaults(func=cmd_init)
     p = sub.add_parser("selftest", help="不联网自检：切批/闸门/出书是不是通的")
     p.set_defaults(func=cmd_selftest)
-    p = sub.add_parser("wizard", help="中文向导：选 AI、拖进一本书、出锅")
+    sub.add_parser("find", help="找书或上传电子书到书架")
+    p = sub.add_parser("wizard", help="中文向导：找书、翻译")
     p.set_defaults(func=cmd_wizard)
     p = sub.add_parser("check"); p.add_argument("pdf"); p.add_argument("--root", required=True)
     p.add_argument("--truth", help="原文纯文本（可选），用来算丢字率")

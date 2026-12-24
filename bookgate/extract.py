@@ -233,7 +233,10 @@ def from_text(path: str, root: str, chapter_words: int = 8000) -> dict:
     为什么给 txt 留一条路：很多人的"书"其实是 txt 或复制出来的 md，
     逼他们先转 epub 毫无道理。
     """
-    raw = clean(open(path, encoding="utf-8", errors="ignore").read()).replace("\r\n", "\n")
+    with open(path, encoding="utf-8-sig") as source:
+        raw = clean(source.read())
+    # ATX 标题与正文之间不要求空行。
+    raw = re.sub(r"(?m)^(#{1,3} [^\n]+)$", r"\n\n\1\n\n", raw)
     chapters: list[tuple[str, list[str]]] = []
     title, paras, words = "正文", [], 0
     for blk in re.split(r"\n\s*\n", raw):

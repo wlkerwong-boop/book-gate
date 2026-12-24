@@ -72,7 +72,7 @@ WIN_RESERVED = {"CON", "PRN", "AUX", "NUL"} | {f"COM{i}" for i in range(1, 10)} 
 
 
 def slug(s: str) -> str:
-    """书名 → 文件夹名。Windows 不允许 <>:"/\|?* 和结尾的点/空格，这里一并处理。"""
+    r"""书名 → 文件夹名。Windows 不允许 <>:"/\|?* 和结尾的点/空格，这里一并处理。"""
     bad = set('<>:"/\\|?*') | {chr(i) for i in range(32)}
     s = "".join(c if (c.isalnum() or c in " -_（）()《》" or c == "　") and c not in bad
                 else "_" for c in s).strip(" .")
@@ -474,6 +474,7 @@ def _console_utf8() -> None:
 
 def main(argv=None, mode=None) -> int:
     import argparse
+    from .engines import QuotaExceeded
     ap = argparse.ArgumentParser(prog="bookgate " + (mode or "wizard"))
     ap.add_argument("--book", help="上传电子书（EPUB/PDF/TXT/MD）")
     ap.add_argument("--yes", action="store_true", help="不提问（脚本用）")
@@ -481,28 +482,37 @@ def main(argv=None, mode=None) -> int:
         ap.add_argument("query", nargs="?", help="文件名关键词")
         ap.add_argument("--online", action="store_true", help="同时查询 Open Library 书目")
     else:
-        model_options(ap)
+        model_options(ap, mode)
     args = ap.parse_args(argv)
     _console_utf8()
     try:
         if mode is None and not args.book and not args.yes:
-            say("bookgate · 1 翻译   2 找书   0 退出")
+            say("bookgate · 1 翻译   2 找书   3 读书笔记与思维导图   0 退出")
             choice = ask("选择功能 [1]: ", "1")
             if choice == "0":
                 return 0
             if choice == "2":
                 mode = "find"
                 args.query, args.online = None, False
+            elif choice == "3":
+                mode = "notes"
             elif choice != "1":
                 raise SystemExit("请选择菜单中的编号。")
         if mode == "find":
             return find_books(args)
+        if mode and getattr(args, "pages", ""):
+            raise SystemExit("全书笔记不能限定页码。")
         book = os.path.abspath(pick_book(args))
         if args.yes and not args.provider:
             raise SystemExit("请用 --provider 指定 AI。")
         prov = pick_provider(args)
         key = get_key(prov, args)
+        if mode in ("notes", "mindmap"):
+            return read_book(args, book, prov, key)
         return translate_book(args, book, prov, key)
+    except QuotaExceeded:
+        say("模型额度已用尽，已停止。")
+        return 2
     except KeyboardInterrupt:
         say("已停止。已完成的翻译批次可续跑。")
         return 130
@@ -514,19 +524,59 @@ def main(argv=None, mode=None) -> int:
         return 1
 
 
-def model_options(ap):
+def model_options(ap, mode):
     ap.add_argument("--title")
-    ap.add_argument("--author", default="")
     ap.add_argument("--provider")
     ap.add_argument("--key")
     ap.add_argument("--model")
     ap.add_argument("--base-url")
-    ap.add_argument("--out")
-    ap.add_argument("--cover")
     ap.add_argument("--ocr", action="store_true")
+    if mode:
+        ap.add_argument("--out", help="新建笔记输出目录")
+        return
+    ap.add_argument("--out", help="译本 EPUB 路径")
+    ap.add_argument("--author", default="")
+    ap.add_argument("--cover")
     ap.add_argument("--pages", default="")
     ap.add_argument("--concurrency", type=int, default=3)
     ap.add_argument("--max-words", type=int, default=1800)
+
+
+def read_book(args, book, prov, key):
+    from . import mindmap, reading
+
+    title = args.title or Path(book).stem
+    target = Path(args.out) if args.out else Path(OUT) / (slug(title) + "-笔记")
+    if args.out and target.exists():
+        raise SystemExit("输出目录已存在，请用 --out 指定新目录。")
+    source = _digest(book)
+    with tempfile.TemporaryDirectory() as work:
+        info = extract_book(book, work, args)
+        if not info["chars"] or source != _digest(book):
+            raise SystemExit("未取到正文或原书发生变化，请检查文件后重试。")
+        engine = make_engine(prov, key, work, args)
+        result = reading.understand(work, title, engine, progress=say)
+        result["source_sha256"] = source
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as staging:
+        folder = Path(staging)
+        (folder / "reading.json").write_text(json.dumps(result, ensure_ascii=False, indent=2),
+                                              encoding="utf-8")
+        (folder / "笔记.md").write_text(reading.markdown(result), encoding="utf-8")
+        (folder / "导图.html").write_text(mindmap.render(result), encoding="utf-8")
+        if not args.out:
+            base = target.name
+            version = 1
+            while target.exists():
+                version += 1
+                target = target.with_name(f"{base}-{version}")
+        folder.rename(target)
+    say("读书笔记：", target / "笔记.md")
+    say("全书和每章思维导图：", target / "导图.html")
+    if not args.yes:
+        open_folder(str(target / "导图.html"))
+    return 0
 
 
 def translate_book(args, book, prov, key):

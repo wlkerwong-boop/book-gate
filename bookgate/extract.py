@@ -235,19 +235,22 @@ def from_text(path: str, root: str, chapter_words: int = 8000) -> dict:
     """
     with open(path, encoding="utf-8-sig") as source:
         raw = clean(source.read())
-    # ATX 标题与正文之间不要求空行。
-    raw = re.sub(r"(?m)^(#{1,3} [^\n]+)$", r"\n\n\1\n\n", raw)
+    # 标题与正文之间不要求空行。已明确分章的书按原章节阅读，长章交给下游切批。
+    heading = re.compile(r"^(?:#{1,3} |第[零〇一二三四五六七八九十百千两\d]+章(?: |$)"
+                         r"|chapter [\divxlcdm]+(?:[ .:]|$))[^\n]{0,120}$", re.M | re.I)
+    if heading.search(raw):
+        chapter_words = 0
+        raw = heading.sub(r"\n\n\g<0>\n\n", raw)
     chapters: list[tuple[str, list[str]]] = []
     title, paras, words = "正文", [], 0
     for blk in re.split(r"\n\s*\n", raw):
         b = blk.strip()
         if not b:
             continue
-        m = re.match(r"^#{1,3}\s+(.+)$", b)
-        if m and len(m.group(1)) < 80:
+        if heading.fullmatch(b):
             if paras:
                 chapters.append((title, paras))
-            title, paras, words = m.group(1).strip(), [], 0
+            title, paras, words = re.sub(r"^#{1,3} ", "", b), [], 0
             continue
         args = [x.strip() for x in b.splitlines() if x.strip()]
         for a in args:

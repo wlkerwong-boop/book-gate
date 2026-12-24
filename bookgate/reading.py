@@ -64,10 +64,13 @@ def _read(engine, text):
 def _reduce(engine, items):
     """逐层归并，每个摘要保留其输入编号，供回查来源范围。"""
     groups = [([i], item) for i, item in enumerate(items, 1)]
-    while len(groups) > FAN_IN:
+    while len(groups) > 1 and len(json.dumps(groups, ensure_ascii=False)) > 6000:
         merged = []
         for start in range(0, len(groups), FAN_IN):
             batch = groups[start:start + FAN_IN]
+            if len(batch) == 1:
+                merged.extend(batch)
+                continue
             summary = _request(engine,
                                '按顺序合并所有摘要，每项均需考虑，保留转折、证据和结论。'
                                '格式 {"summary":"不超过 500 字"}',
@@ -107,7 +110,7 @@ def _synthesize(engine, title, items, whole):
 
     task = (f"综合{scope}所有材料，跨段归纳 {minimum}–7 个不同主题，按观点或情节因果组织，"
             "不要复述目录或只写章节名，短章节勿硬凑主题。每个主题用费曼法讲给初学者听。"
-            '格式 {"summary":"总体脉络和结论","topics":[{"title":"主题短语",'
+            '格式 {"summary":"300字内概括总体脉络和结论","topics":[{"title":"主题短语",'
             '"plain":"用日常语言讲清原因和结果","example":"具体例子或类比，标明自拟例子",'
             '"pitfall":"指出一个易误解处并纠正","refs":[1]}]}。'
             "refs 填对应材料的数字编号，可重复引用，所有主题合起来必须覆盖全部编号")
@@ -151,4 +154,4 @@ def markdown(book):
             lines.extend([f"- 来源范围（{label}） " + "、".join(map(str, topic["sources"])), ""])
         for n, part in enumerate(section.get("parts", []), 1):
             lines.extend([f"**块 {n}**　{part['summary']}", "", "> " + part["quote"], ""])
-    return "\n".join(lines)
+    return "\n".join(line.replace("<", "&lt;") for line in lines)

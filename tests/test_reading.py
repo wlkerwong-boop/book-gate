@@ -1,10 +1,11 @@
 import io
 import json
+import re
 from unittest.mock import Mock
 
 import pytest
 
-from bookgate import cli, extract, reading, wizard
+from bookgate import cli, extract, mindmap, reading, wizard
 
 
 @pytest.fixture
@@ -36,7 +37,7 @@ def test_translate_direct_retry(book, monkeypatch, tmp_path):
     engine = Mock()
     engine.complete.return_value = "狐狸跳了好多次。"
     monkeypatch.setattr(wizard, "make_engine", Mock(return_value=engine))
-    args = ["wizard", "--book", book, "--provider", "ollama", "--yes"]
+    args = ["translate", "--book", book, "--provider", "ollama", "--yes"]
     source = tmp_path / "Test 书.md"
     text = source.read_text()
     source.write_text("")
@@ -87,6 +88,22 @@ def test_all_chunks_then_book(tmp_path):
     assert "末尾8" in reading.markdown(result)
 
 
+def test_long_named_chapter_preserved(tmp_path):
+    path = tmp_path / "long.txt"
+    path.write_text("第一章 起点\n" + "甲" * 9000 + "\n\n仍在第一章\n第二章 终点\n结尾")
+    extract.from_text(str(path), str(tmp_path))
+    data = reading.understand(tmp_path, "书", Reader())
+    assert [ch["title"] for ch in data["chapters"]] == ["第一章 起点", "第二章 终点"]
+
+
+def test_hierarchical_reduction_keeps_tail():
+    items = ["文" * 450 + str(i) for i in range(145)]
+    groups = reading._reduce(Reader(), items)
+    assert len(groups) < len(items)
+    assert [i for ids, _ in groups for i in ids] == list(range(1, 146))
+    assert "144" in groups[-1][1]
+
+
 @pytest.mark.parametrize("defect", [
     lambda rows: rows.pop(),
     lambda rows: rows.extend(rows * 2),
@@ -108,3 +125,45 @@ def test_unverified_quote_stops_before_synthesis(tmp_path, book):
     with pytest.raises(ValueError, match="逐字"):
         reading.understand(tmp_path, "书", engine)
     assert engine.complete.call_count == 2
+
+
+@pytest.mark.parametrize("command", ["notes", "mindmap"])
+def test_standalone_maps_and_notes(command, book, tmp_path, monkeypatch):
+    engine = Reader()
+    monkeypatch.setattr(wizard, "make_engine", Mock(return_value=engine))
+    monkeypatch.setattr(wizard, "run_pipeline", Mock(side_effect=AssertionError))
+    out = tmp_path / "新笔记"
+    args = [command, "--book", book, "--provider", "ollama", "--yes",
+            "--title", "A</script> & B", "--out", str(out)]
+    assert cli.main(args) == 0
+    assert not wizard.shelf().exists()
+    assert not (tmp_path / "工作区").exists()
+    data = json.loads((out / "reading.json").read_text())
+    html = (out / "导图.html").read_text()
+    assert html == mindmap.render(data)
+    assert (out / "笔记.md").read_text() == reading.markdown(data)
+    assert html.count("<section ") == 3
+    assert html.count("<details>") == 6
+    assert html.count("</script>") == 1 and "&lt;/script&gt;" in html
+    assert set(re.findall('href="#([^"]+)"', html)) <= set(re.findall('id="([^"]+)"', html))
+    for field in reading.FIELDS.values():
+        assert html.count(field) == 6
+    assert len(engine.read) == 2
+    with pytest.raises(SystemExit, match="已存在"):
+        cli.main(args)
+
+
+def test_notes_failure_no_partial_outputs(book, tmp_path, monkeypatch):
+    monkeypatch.setattr(wizard, "make_engine", Mock(return_value=Reader(lambda rows: rows.clear())))
+    assert cli.main(["notes", "--book", book, "--provider", "ollama", "--yes"]) == 1
+    assert not (tmp_path / "输出").exists()
+
+
+def test_wizard_notes_from_shelf(book, monkeypatch, tmp_path):
+    inputs = iter(["2", "1", book, "3", "1", "6"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(inputs))
+    monkeypatch.setattr(wizard, "make_engine", Mock(return_value=Reader()))
+    monkeypatch.setattr(wizard, "open_folder", Mock())
+    assert cli.main(["wizard"]) == 0
+    assert cli.main(["wizard"]) == 0
+    assert (tmp_path / "输出/Test 书-笔记/导图.html").is_file()

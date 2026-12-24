@@ -263,8 +263,11 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["wizard"]:               # 向导自己解析参数，别让外层先挑刺
         return wizard.main(argv[1:])
-    if argv[:1] == ["find"]:
-        return wizard.main(argv[1:], mode="find")
+    if argv and argv[0] in ("find", "notes", "mindmap"):
+        return wizard.main(argv[1:], mode=argv[0])
+    if argv[:1] == ["translate"] and any(
+            arg == "--book" or arg.startswith("--book=") for arg in argv[1:]):
+        return wizard.main(argv[1:])
     ap = argparse.ArgumentParser(prog="bookgate")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -285,7 +288,10 @@ def main(argv=None):
     p = sub.add_parser("jobs"); p.add_argument("--root", required=True)
     p.add_argument("--max-words", type=int, default=1800); p.set_defaults(func=cmd_jobs)
 
-    p = sub.add_parser("translate"); p.add_argument("--root", required=True)
+    p = sub.add_parser("translate", help="翻译工作区，或用 --book 上传电子书",
+                       description="直接出书：bookgate translate --book 书.epub --provider ollama。"
+                                   "上传选项见 bookgate wizard --help。已有工作区请使用 --root。")
+    p.add_argument("--root", required=True)
     engine_args(p); p.add_argument("--term", action="append"); p.add_argument("--only")
     p.add_argument("--style-guard", action="store_true",
                    help="文学文本用：长句被劈碎时带补丁重译一次")
@@ -329,7 +335,9 @@ def main(argv=None):
     p = sub.add_parser("selftest", help="不联网自检：切批/闸门/出书是不是通的")
     p.set_defaults(func=cmd_selftest)
     sub.add_parser("find", help="找书或上传电子书到书架")
-    p = sub.add_parser("wizard", help="中文向导：找书、翻译")
+    sub.add_parser("notes", help="上传电子书，生成读书笔记与全书、逐章导图")
+    sub.add_parser("mindmap", help="同 notes，共用一次阅读结果")
+    p = sub.add_parser("wizard", help="中文向导：找书、翻译、读书笔记")
     p.set_defaults(func=cmd_wizard)
     p = sub.add_parser("check"); p.add_argument("pdf"); p.add_argument("--root", required=True)
     p.add_argument("--truth", help="原文纯文本（可选），用来算丢字率")

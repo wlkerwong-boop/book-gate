@@ -50,7 +50,7 @@ def _need_fitz():
 
 
 def _dict_words() -> set[str]:
-    """系统词典（/usr/share/dict/words）。没有就返回空集，退化为"一律接回"。"""
+    """系统词典（/usr/share/dict/words）。没有就返回空集。"""
     global _WORDS
     if _WORDS is None:
         _WORDS = set()
@@ -87,6 +87,12 @@ def _join(prev: str, nxt: str) -> str:
         if frag and head:
             joined = (frag + head.group(0)).lower()
             if not dic:
+                # 无词典时仅保留明确的复合词和多段连接词，避免拆开 wellness 等。
+                compound = f"{frag}-{head.group(0)}".lower()
+                if compound in {"well-known", "well-being", "self-esteem", "self-aware"}:
+                    return a + b
+                if re.search(r"-(to|of|in|and|by|on)-$", a, re.I):
+                    return a + b
                 return a[:-1] + b
             # 接上后是真词 → 是排版拆词（transla-/tion）；
             # 接上不是词、带连字符才是（left-to-/right、well-/known）
@@ -435,7 +441,9 @@ def _parse_range(spec: str, total: int) -> tuple[int, int]:
     if not m:
         raise SystemExit("--pages 要写成 1-30 这种页码区间")
     lo, hi = int(m.group(1)), int(m.group(2))
-    return max(0, lo - 1), min(total - 1, hi - 1)
+    if lo < 1 or hi < lo or lo > total:
+        raise SystemExit(f"--pages 页码区间无效（全书 {total} 页）")
+    return lo - 1, min(total - 1, hi - 1)
 
 
 def _ocr_page(page, cache_dir: str, idx: int, lang: str, dpi: int) -> str:
@@ -559,13 +567,13 @@ def extract_pdf(path: str, root: str, ocr: bool = False, ocr_lang: str = "chi_si
         raise SystemExit("这个 PDF 有打开密码。先解密（qpdf --decrypt 输入.pdf 输出.pdf）再抽。")
     lo, hi = _parse_range(pages, len(doc))
 
-    all_lines = [_page_lines(page) for page in doc][lo:hi + 1]
+    all_lines = [_page_lines(doc[i]) for i in range(lo, hi + 1)]
     body = _body_size([ln for lines in all_lines for ln in lines])
     chars = sum(len(ln["text"]) for lines in all_lines for ln in lines)
-    if chars < len(doc) * 40:
+    if chars < len(all_lines) * 40:
         if not ocr:
             raise SystemExit(
-                f"这个 PDF 没有文字层（{len(doc)} 页只有 {chars} 个字符），是扫描件或图片版。\n"
+                f"这个 PDF 没有文字层（所选 {len(all_lines)} 页只有 {chars} 个字符），是扫描件或图片版。\n"
                 "两种办法：\n"
                 "  1) 让 bookgate 直接 OCR（需要 tesseract）："
                 "bookgate extract 书.pdf --root mybook --ocr\n"

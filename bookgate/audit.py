@@ -189,16 +189,23 @@ def apply_fixes(root: str, fixes: list[dict], sub: str = "out_voice") -> dict:
     d = os.path.join(root, sub)
     texts = {n: open(os.path.join(d, n)).read() for n in os.listdir(d) if n.endswith(".md")}
     ok, rejected = [], []
+    changed = set()
     for it in fixes:
         find = it.get("find", "")
         if not find:
             continue
-        hits = [n for n, t in texts.items() if t.count(find) == 1]
-        if len(hits) != 1:
-            rejected.append({"sid": it.get("sid"), "find": find[:20], "hits": len(hits)})
+        # 前瞻也能数到重叠命中，例如「哈哈哈」里的两处「哈哈」。
+        pattern = re.compile(f"(?={re.escape(find)})")
+        counts = {n: sum(1 for _ in pattern.finditer(t)) for n, t in texts.items() if find in t}
+        hits = sum(counts.values())
+        if hits != 1:
+            rejected.append({"sid": it.get("sid"), "find": find[:20], "hits": hits})
             continue
-        texts[hits[0]] = texts[hits[0]].replace(find, it["replace"])
+        name = next(iter(counts))
+        texts[name] = texts[name].replace(find, it["replace"])
+        changed.add(name)
         ok.append(it.get("sid"))
-    for n, t in texts.items():
-        open(os.path.join(d, n), "w").write(t)
+    for name in changed:
+        with open(os.path.join(d, name), "w") as f:
+            f.write(texts[name])
     return {"applied": len(ok), "rejected": rejected}

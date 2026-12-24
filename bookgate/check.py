@@ -79,11 +79,11 @@ def coverage(pages: list[str], bodies: list[str]) -> dict:
 def containment(truth: str, got: str, k: int = 8) -> float:
     """标准答案的 k 字窗口有多少出现在产物里。比 difflib 快，直接答"丢没丢"。"""
     t, g = norm(truth).lower(), norm(got).lower()
-    if len(t) <= k:
+    if k <= 0 or len(t) < k:
         return 0.0
     total = hit = 0
     step = max(1, len(t) // 4000)
-    for i in range(0, len(t) - k, step):
+    for i in range(0, len(t) - k + 1, step):
         total += 1
         if t[i:i + k] in g:
             hit += 1

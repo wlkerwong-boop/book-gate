@@ -96,7 +96,7 @@ def voice_pass(root: str, engine, concurrency: int = 3, rules: str = VOICE_RULES
                 return
             jid, res = work(job)
             with lock:
-                stats["ok" if res.startswith("ok") else "fail"] += 1
+                stats[res.split()[0].lower()] += 1
                 if res.startswith("ok"):
                     stats["blocked"] += int(res.split("=")[-1])
                 print(f"{jid} {res}", flush=True)

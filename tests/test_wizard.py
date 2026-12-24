@@ -13,7 +13,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from bookgate import wizard  # noqa: E402
+from bookgate import selftest, wizard  # noqa: E402
 
 
 def test_slug_keeps_chinese_drops_path_chars(tmp_path):
@@ -63,8 +63,8 @@ def test_extract_book_normalizes_epub(tmp_path):
         ocr = False
         pages = ""
 
-    sample = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                          "samples", "aesop-smoke.epub")
+    sample = str(tmp_path / "sample.epub")
+    selftest._mini_epub(sample)
     info = wizard.extract_book(sample, str(tmp_path / "work"), A())
     assert info["chapters"] == 1
     assert info["chars"] > 100

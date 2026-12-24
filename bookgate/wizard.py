@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+from contextlib import suppress
 import getpass
 import hashlib
 import json
@@ -289,7 +290,13 @@ def run_pipeline(book: str, title: str, author: str, prov: dict, key: str, args)
         os.makedirs(root)
         say("\n  正在从书里取文字……")
         t = time.time()
-        info = extract_book(book, root, args)
+        try:
+            info = extract_book(book, root, args)
+        except (Exception, SystemExit, KeyboardInterrupt):
+            # 扫描件可能在写入任何文件前要求重试 OCR。只移除本次新建的空目录。
+            with suppress(OSError):
+                os.rmdir(root)
+            raise
         say(f"  取到 {info['chapters']} 章、{info['chars']:,} 字"
             f"（{time.time() - t:.0f} 秒）")
         if info["chars"] < 200:

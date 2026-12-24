@@ -231,3 +231,15 @@ def test_decade_format_consumes_the_whole_expression():
     assert not gates.check(src, "20 世纪 50 年代有 50 人。")
     for text in ["20 世纪 50 年代有很多人。", "20 世纪 60 年代有 50 人。"]:
         assert any("数字" in e for e in gates.check(src, text))
+
+
+def test_empty_failed_workspace_allows_ocr_retry(tmp_path, monkeypatch):
+    monkeypatch.setattr(wizard, "WORK", str(tmp_path / "work"))
+    extract_stub = Mock(side_effect=[SystemExit("需要 OCR"), SystemExit("已进入 OCR")])
+    monkeypatch.setattr(wizard, "extract_book", extract_stub)
+    book = tmp_path / "scan.pdf"
+    book.write_bytes(b"scan")
+    for ocr, message in [(False, "需要 OCR"), (True, "已进入 OCR")]:
+        with pytest.raises(SystemExit, match=message):
+            wizard.run_pipeline(str(book), "扫描件", "", {}, "", SimpleNamespace(ocr=ocr, yes=True))
+    assert extract_stub.call_count == 2

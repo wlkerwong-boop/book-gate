@@ -12,7 +12,10 @@ import json
 import os
 import re
 
-from . import gates
+from pathlib import Path
+
+from . import gates, voice
+from .translate import batch_digest
 
 ROLE_HEADER = """你是三个人，坐在一起审一部即将付印的中文译稿：
 
@@ -188,6 +191,7 @@ def apply_fixes(root: str, fixes: list[dict], sub: str = "out_voice") -> dict:
     """唯一命中才落地：0 处或 ≥2 处一律弃用（宁可不改，也不改错地方）。"""
     d = os.path.join(root, sub)
     texts = {n: open(os.path.join(d, n)).read() for n in os.listdir(d) if n.endswith(".md")}
+    before = texts.copy()
     ok, rejected = [], []
     changed = set()
     for it in fixes:
@@ -206,6 +210,12 @@ def apply_fixes(root: str, fixes: list[dict], sub: str = "out_voice") -> dict:
         changed.add(name)
         ok.append(it.get("sid"))
     for name in changed:
-        with open(os.path.join(d, name), "w") as f:
-            f.write(texts[name])
+        target = Path(d) / name
+        target.write_text(texts[name])
+        # 明确指定的唯一替换可延续已确认稿的审校状态，不能借此放行未确认的改写。
+        original = Path(root) / "out" / name
+        if sub == "out_voice" and original.is_file():
+            old = gates.paragraphs(original.read_text())
+            if old and voice.confirmed(old, target, gates.paragraphs(before[name])):
+                target.with_suffix(".semantic").write_text(batch_digest(old, gates.paragraphs(texts[name])))
     return {"applied": len(ok), "rejected": rejected}

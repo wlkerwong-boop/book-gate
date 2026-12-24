@@ -514,7 +514,7 @@ def _extract_ocr(path: str, root: str, doc, lo: int, hi: int,
         name = f"{len(book):02d}.txt"
         body = "\n\n".join(parts)
         open(os.path.join(root, "src", name), "w", encoding="utf-8").write(f"{title}\n\n{body}")
-        book.append({"i": len(book), "file": name, "title": title, "paras": len(parts),
+        book.append({"i": len(book), "file": name, "title": title, "title_prefix": True, "paras": len(parts),
                      "words": len(re.findall(r"[A-Za-z][A-Za-z'\-]+", body)),
                      "chars": len(body)})
     json.dump(book, open(os.path.join(root, "book.json"), "w"), ensure_ascii=False, indent=1)
@@ -546,7 +546,7 @@ def _extract_pdftotext(path: str, root: str) -> dict:
         title = f"第 {i // chunk + 1} 部分"
         open(os.path.join(root, "src", name), "w", encoding="utf-8").write(
             f"{title}\n\n" + "\n\n".join(paras))
-        book.append({"i": len(book), "file": name, "title": title, "paras": len(paras),
+        book.append({"i": len(book), "file": name, "title": title, "title_prefix": True, "paras": len(paras),
                      "words": len(re.findall(r"[A-Za-z][A-Za-z'\-]+", " ".join(paras))),
                      "chars": sum(len(x) for x in paras)})
     json.dump(book, open(os.path.join(root, "book.json"), "w"), ensure_ascii=False, indent=1)
@@ -621,7 +621,7 @@ def extract_pdf(path: str, root: str, ocr: bool = False, ocr_lang: str = "chi_si
             text += "\n\n【注释】\n\n" + "\n\n".join(notes)
         name = f"{len(book):02d}.txt"
         open(os.path.join(root, "src", name), "w", encoding="utf-8").write(f"{title}\n\n{text}")
-        book.append({"i": len(book), "file": name, "title": title,
+        book.append({"i": len(book), "file": name, "title": title, "title_prefix": True,
                      "paras": len(parts) + len(notes),
                      "words": len(re.findall(r"[A-Za-z][A-Za-z'\-]+", text)),
                      "chars": len(text)})

@@ -13,10 +13,12 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 
 CJK = re.compile(r"[\u4e00-\u9fa5]")
 WORD = re.compile(r"[A-Za-z][A-Za-z'\-]+")
-NUM = re.compile(r"\d[\d,\.]*")
+NUM = re.compile(r"(?:\d{1,3}(?:,\d{3})+(?!\d)|\d+)(?:\.\d+)?")
+CN_NUM = re.compile(r"[零〇一二两三四五六七八九十百千万亿]+")
 ACRONYM = re.compile(r"\b[A-Z]{2,6}\b")   # NAEP / LGBTQIA+ / OECD 这类通常保留原文
 QUOTE = re.compile(r"[\"“”「」]")
 NEG_EN = re.compile(
@@ -62,14 +64,39 @@ def num_cn(n: str) -> set[str]:
         forms.add(zh)
         if zh.startswith("二"):
             forms.add("两" + zh[1:])
-        forms.add(zh.replace("一十", "十"))            # 十五 / 一十五
+        if zh.startswith("一十"):
+            forms.add(zh[1:])
     forms.add("".join(CN_DIGIT[int(c)] for c in n))    # 逐位：二零一三
     return {f for f in forms if f}
 
 
 def nums(text: str) -> set[str]:
     """数字集合，去掉尾部的逗号句点（'2013,' 与 '2013' 视为同一个）。"""
-    return {re.sub(r"[,\.]+$", "", x) for x in NUM.findall(text)}
+    return set(NUM.findall(text))
+
+
+def _missing_numbers(src: str, dst: str) -> bool:
+    # 先抵消阿拉伯数字，再逐个消耗完整中文数字，避免 12 匹配到 112 或一百一十二。
+    def counts(text):
+        return Counter(x.replace(",", "") for x in NUM.findall(text))
+
+    # 提示词指定 1950s → 20 世纪 50 年代。整组抵扣，不能再用 20 或 50 抵其他数字。
+    for year in re.findall(r"\b(\d{3}0)['’]?s\b", src, re.I):
+        century = int(year[:2]) + 1
+        pattern = rf"(?<![\d.]){century}\s*世纪\s*{year[2:]}\s*年代"
+        dst = re.sub(pattern, f" {year} ", dst, count=1)
+    missing = counts(src) - counts(dst)
+    if not missing:
+        return False
+    chinese = Counter(CN_NUM.findall(dst.replace("〇", "零")))
+    for number in missing.elements():
+        for form in num_cn(number):
+            if chinese[form]:
+                chinese[form] -= 1
+                break
+        else:
+            return True
+    return False
 
 
 def cjk_len(text: str) -> int:
@@ -123,8 +150,7 @@ def check(src_paras: list[str], out, glossary: dict[str, str] | None = None) -> 
 
     num_blank = neg_miss = short = acronym_miss = quote_diff = 0
     for en, zh in zip(src_paras, ps):
-        if nums(en) and not (nums(zh) or any(f in zh for x in nums(en) if len(x) <= 6
-                                             for f in num_cn(x))):
+        if _missing_numbers(en, zh):
             num_blank += 1
         # 只查"外文进来、中文出去"这一种方向；中文源稿的否定在两边都难对齐，宁可不查
         if not cjk_majority(en) and NEG_EN.search(en) and not (NEG_ZH.search(zh) or NEG_ALT_ZH.search(zh)):
@@ -146,8 +172,8 @@ def check(src_paras: list[str], out, glossary: dict[str, str] | None = None) -> 
         """单批内按比例判：小批 1 段就算问题，大批允许零星。"""
         return count >= floor and count / n > 0.1
 
-    if bad(num_blank):
-        errs.append(f"整段数字缺失 {num_blank} 段")
+    if num_blank:
+        errs.append(f"数字缺失或改写 {num_blank} 段")
     if bad(neg_miss):
         errs.append(f"否定缺失 {neg_miss} 段")
     if bad(short):

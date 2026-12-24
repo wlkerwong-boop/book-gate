@@ -86,7 +86,9 @@ def cmd_translate(a):
                           max_words=a.max_words, style_guard=a.style_guard,
                           only=set(a.only.split(",")) if a.only else None)
     print("STATS", stats)
-    sys.exit(2 if stats.get("quota") else 0)
+    if stats.get("quota"):
+        raise SystemExit(2)
+    sys.exit(1 if stats["fail"] else 0)
 
 
 def _parse_engine_spec(spec: str, workdir: str):
@@ -116,11 +118,17 @@ def cmd_duel(a):
 
 
 def cmd_voice(a):
-    print(voice.voice_pass(a.root, _engine(a), concurrency=a.concurrency))
+    stats = voice.voice_pass(a.root, _engine(a), concurrency=a.concurrency)
+    print(stats)
+    if stats["fail"]:
+        raise SystemExit(1)
 
 
 def cmd_semantic(a):
-    print(voice.semantic_guard(a.root, _engine(a)))
+    stats = voice.semantic_guard(a.root, _engine(a))
+    print(stats)
+    if stats["fail"]:
+        raise SystemExit(1)
 
 
 def cmd_normalize(a):
@@ -147,11 +155,17 @@ def cmd_fix(a):
 
 
 def cmd_build(a):
-    chapters = epub.assemble(a.root, sub=a.sub)
+    try:
+        chapters = epub.assemble(a.root, sub=a.sub)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     print(f'拼章 {len(chapters)} 章')
     info = epub.build(a.root, a.out, a.title, a.author, cover=a.cover)
     print(f'built {info["path"]}  {info["bytes"]}B  {info["chapters"]} 章  {info["cjk"]} 字  腔分 {info["score"]}')
-    print("qa:", epub.qa(a.out))
+    qa = epub.qa(a.out)
+    print("qa:", qa)
+    if not qa["ok"]:
+        raise SystemExit(1)
 
 
 def cmd_selftest(a):

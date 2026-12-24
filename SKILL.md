@@ -41,6 +41,7 @@ bookgate duel     --root mybook --engines codex:<model>,kimi --judge api:deepsee
 # 或者单引擎
 bookgate translate --root mybook --engine codex --model <model>
 bookgate voice    --root mybook                 # 可选但建议
+bookgate semantic --root mybook              # 使用 voice 后，先确认改写再拼书
 bookgate build    --root mybook --out 中文.epub --title "书名" --author "作者" --cover cover.jpg
 bookgate qa       中文.epub
 python3 tests/smoke.py --engine codex          # 自检：两章伊索寓言，约 30 秒

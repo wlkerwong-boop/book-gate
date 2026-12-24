@@ -15,13 +15,11 @@ from __future__ import annotations
 
 import json
 import os
-import queue
 import re
-import threading
-import time
 
 from . import gates
-from .translate import load_jobs, prompt_for, DEFAULT_RULES
+from .translate import (DEFAULT_RULES, BatchResult, load_jobs, prompt_for, reusable,
+                        run_batches, save_translation)
 
 JUDGE_RULES = """你是译稿评审。下面同一段原文有两个中文译本，A 与 B。
 
@@ -162,18 +160,13 @@ def run(root: str, engines: list, judge=None, concurrency: int = 2,
     if only:
         jobs = [j for j in jobs if j["id"] in only]
 
-    q: queue.Queue = queue.Queue()
-    for j in jobs:
-        q.put(j)
-    lock = threading.Lock()
     stats = {"ok": 0, "skip": 0, "fail": 0, "wins": {}, "notes": {}}
 
     def work(job):
         jid = job["id"]
         dst = os.path.join(outdir, jid + ".md")
-        if os.path.exists(dst) and os.path.getsize(dst) > 100:
-            if not gates.check(job["paras"], open(dst).read(), glossary):
-                return jid, "skip", "-"
+        if reusable(dst, job, glossary):
+            return BatchResult("skip")
         prompt = prompt_for(job, rules, gl)
         cands = []
         for e in engines:
@@ -184,33 +177,14 @@ def run(root: str, engines: list, judge=None, concurrency: int = 2,
         name, text, note = pick(job["paras"], cands, judge, glossary)
         errs = gates.check(job["paras"], text, glossary)
         if errs:
-            return jid, "FAIL " + ";".join(errs[:3]), note
-        tmp = dst + ".raw"
-        open(tmp, "w").write(text)
-        os.replace(tmp, dst)
+            return BatchResult("fail", ";".join(errs[:3]))
+
         json.dump({"job": jid, "winner": name, "note": note, "errors": errs,
                    "ratio": round(_ratio_ok(job["paras"], text), 2),
                    "candidates": [{"engine": n, "chars": len(t or ""),
                                    "score": gates.score(t)["score"] if t else None} for n, t in cands]},
                   open(os.path.join(metadir, jid + ".json"), "w"), ensure_ascii=False, indent=1)
-        return jid, "ok", name
+        save_translation(dst, job, text)
+        return BatchResult("ok", f"← {name}", winner=name)
 
-    def worker():
-        while True:
-            try:
-                job = q.get_nowait()
-            except queue.Empty:
-                return
-            t0 = time.time()
-            jid, res, winner = work(job)
-            with lock:
-                stats["ok" if res.startswith("ok") else "skip" if res == "skip" else "fail"] += 1
-                if res == "ok":
-                    stats["wins"][winner] = stats["wins"].get(winner, 0) + 1
-                if verbose:
-                    print(f"{jid} {res} ← {winner}  {int(time.time() - t0)}s", flush=True)
-
-    ts = [threading.Thread(target=worker) for _ in range(max(1, concurrency))]
-    [t.start() for t in ts]
-    [t.join() for t in ts]
-    return stats
+    return run_batches(jobs, concurrency, work, stats, verbose)

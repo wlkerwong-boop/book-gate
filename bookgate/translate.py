@@ -3,22 +3,24 @@
 """bookgate.translate —— 分批翻译 + 断点续跑 + 逐批过闸门。
 
 设计要点（都是踩过坑才写进去的）：
-- **一批一文件**：out/<id>.md 存在且过闸门就跳过，崩了重跑不重译。
+- **一批一文件**：out/<id>.md 原文和译文摘要匹配且过闸门就跳过，崩了重跑不重译。
 - **一臂一进程**：同一 id 永不被两个进程写（写 .raw 再 os.replace）。
-- **撞额度立刻停**：检测到 limit / quota 就把队列清空，别把额度烧在必败的请求上。
+- **撞额度立刻停**：检测到 limit / quota 就停止后续请求，别把额度烧在必败的请求上。
 - **闸门不放行就不落盘**：失败批留 fail/<id>.txt 供人看，不污染 out/。
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
-import queue
-import re
 import threading
 import time
-from typing import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
+from pathlib import Path
 
 from . import gates
+from .engines import QUOTA_ERROR, QuotaExceeded
 
 
 DEFAULT_RULES = """你是给中文出版社做非虚构翻译的中译者。
@@ -79,8 +81,11 @@ def build_jobs(root: str, max_words: int = 1800) -> dict:
     for ch in book:
         text = open(os.path.join(root, "src", ch["file"])).read()
         paras = gates.paragraphs(text)
-        if paras and len(paras[0]) < 80:      # 章标题单独成段，跳过
+        # 只移除抽取器明确添加的标题，旧数据缺少标记时保留首段。
+        if ch.get("title_prefix") and paras and paras[0] == ch["title"].strip():
             paras = paras[1:]
+        if not paras:
+            raise ValueError(f"章节没有正文：{ch['file']}")
         cur, curw, part = [], 0, 0
         for p in paras:
             w = gates.tokens(p)
@@ -93,15 +98,84 @@ def build_jobs(root: str, max_words: int = 1800) -> dict:
         if cur:
             jobs.append({"id": f'{ch["i"]:02d}-{part:02d}', "file": ch["i"], "part": part,
                          "paras": cur, "words": curw})
+    if not jobs:
+        raise ValueError("没有可切批的章节")
     data = {"files": [c["file"] for c in book], "titles": {c["i"]: c["title"] for c in book}, "jobs": jobs}
     json.dump(data, open(os.path.join(root, "jobs.json"), "w"), ensure_ascii=False, indent=1)
     return data
+
+
+def batch_digest(source: list[str], output: list[str]) -> str:
+    payload = json.dumps([source, output], ensure_ascii=False)
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def reusable(dst, job, glossary):
+    if not os.path.isfile(dst):
+        return False
+    text = Path(dst).read_text()
+    receipt = Path(dst + ".sha256")
+    return (receipt.is_file()
+            and receipt.read_text() == batch_digest(job["paras"], gates.paragraphs(text))
+            and not gates.check(job["paras"], text, glossary))
+
+
+def save_translation(dst, job, text):
+    tmp = Path(dst + ".raw")
+    tmp.write_text(text)
+    os.replace(tmp, dst)
+    tmp.write_text(batch_digest(job["paras"], gates.paragraphs(text)))
+    os.replace(tmp, dst + ".sha256")
 
 
 def prompt_for(job: dict, rules: str, glossary: str) -> str:
     n = len(job["paras"])
     body = "\n\n".join(job["paras"])
     return rules.format(glossary=glossary) + f"\n【本次任务】共 {n} 段，请输出 {n} 段中文。\n\n【原文】\n" + body
+
+
+@dataclass
+class BatchResult:
+    status: str
+    message: str = ""
+    winner: str | None = None
+    blocked: int = 0
+
+
+def run_batches(jobs, concurrency, work, stats, verbose=True):
+    """主线程逐批收结果。额度耗尽时停止新请求，未执行的批次也计入失败。"""
+    if not jobs:
+        raise SystemExit("没有可处理的批次")
+    stopped = threading.Event()
+
+    def process(job):
+        if stopped.is_set():
+            return BatchResult("fail", "额度不足，未执行")
+        try:
+            result = work(job)
+        except QuotaExceeded:
+            if "quota" not in stats:
+                return BatchResult("fail", "额度不足")
+            result = BatchResult("quota")
+        except (Exception, SystemExit) as exc:
+            return BatchResult("fail", type(exc).__name__)
+        if result.status == "quota":
+            stopped.set()
+        return result
+
+    with ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
+        futures = {pool.submit(process, job): job["id"] for job in jobs}
+        for i, future in enumerate(as_completed(futures), 1):
+            result = future.result()
+            stats[result.status] += 1
+            if result.winner is not None:
+                wins = stats["wins"]
+                wins[result.winner] = wins.get(result.winner, 0) + 1
+            if result.blocked:
+                stats["blocked"] += result.blocked
+            if verbose:
+                print(f"[{i}/{len(jobs)}] {futures[future]} {result.status} {result.message}", flush=True)
+    return stats
 
 
 def run(root: str, engine, concurrency: int = 3, rules: str = DEFAULT_RULES,
@@ -115,30 +189,27 @@ def run(root: str, engine, concurrency: int = 3, rules: str = DEFAULT_RULES,
     if only:
         jobs = [j for j in jobs if j["id"] in only]
 
-    q: queue.Queue = queue.Queue()
-    for i, j in enumerate(jobs):
-        q.put((i, j))
-    lock = threading.Lock()
     stats = {"ok": 0, "skip": 0, "fail": 0, "quota": 0}
 
-    def work(job: dict) -> tuple[str, str]:
+    def work(job: dict) -> BatchResult:
         jid = job["id"]
         dst = os.path.join(outdir, jid + ".md")
-        if os.path.exists(dst) and os.path.getsize(dst) > 100:
-            if not gates.check(job["paras"], open(dst).read(), glossary):
-                return jid, "skip"
+        if reusable(dst, job, glossary):
+            return BatchResult("skip")
         t0 = time.time()
         out = engine.complete(prompt_for(job, rules, gl_text))
         if not (out or "").strip():                    # CLI 偶发空输出（额度抖动/会话异常）：重试一次
             out = engine.complete(prompt_for(job, rules, gl_text))
-        if re.search(r"usage limit|rate limit|quota exceeded|too many requests", out or "", re.I):
-            return jid, "QUOTA"
+        if QUOTA_ERROR.search(out or ""):
+            return BatchResult("quota")
         errs = gates.check(job["paras"], out, glossary)
         src_text = "\n\n".join(job["paras"])
         if style_guard and not errs:
             drift = gates.style_drift(src_text, out, min_sent=8)
             if not drift["ok"]:                      # 长句被劈碎：带补丁重译一次，取漂移小的那版
                 alt = engine.complete(prompt_for(job, STYLE_HINT + rules, gl_text))
+                if QUOTA_ERROR.search(alt or ""):
+                    return BatchResult("quota")
                 if not gates.check(job["paras"], alt, glossary):
                     d2 = gates.style_drift(src_text, alt, min_sent=8)
                     if "drift_pt" in d2 and abs(d2["drift_pt"]) < abs(drift["drift_pt"]):
@@ -152,32 +223,13 @@ def run(root: str, engine, concurrency: int = 3, rules: str = DEFAULT_RULES,
             n = len(job["paras"])
             out = engine.complete(prompt_for(job, rules, gl_text)
                                   + f"\n\n【提醒】上次输出段数不对。必须 {n} 段，段与段之间空一行，不许合并、不许拆分。")
+            if QUOTA_ERROR.search(out or ""):
+                return BatchResult("quota")
             errs = gates.check(job["paras"], out, glossary)
         if errs:
             open(os.path.join(faildir, f"{jid}.txt"), "w").write(out or "")
-            return jid, "FAIL " + ";".join(errs[:3])
-        tmp = dst + ".raw"
-        open(tmp, "w").write(out)
-        os.replace(tmp, dst)
-        return jid, f"ok {int(time.time() - t0)}s {len(re.findall(r'[一-龥]', out))}c{note}"
+            return BatchResult("fail", ";".join(errs[:3]))
+        save_translation(dst, job, out)
+        return BatchResult("ok", f"{int(time.time() - t0)}s {gates.cjk_len(out)}c{note}")
 
-    def worker():
-        while True:
-            try:
-                i, j = q.get_nowait()
-            except queue.Empty:
-                return
-            jid, res = work(j)
-            with lock:
-                if verbose:
-                    print(f"[{i + 1}/{len(jobs)}] {jid} {res}", flush=True)
-                k = "ok" if res.startswith("ok") else res if res in ("skip", "fail", "quota") else \
-                    "quota" if res == "QUOTA" else "fail"
-                stats[k] = stats.get(k, 0) + 1
-                if res == "QUOTA":
-                    q.queue.clear()
-
-    ts = [threading.Thread(target=worker) for _ in range(max(1, concurrency))]
-    [t.start() for t in ts]
-    [t.join() for t in ts]
-    return stats
+    return run_batches(jobs, concurrency, work, stats, verbose)

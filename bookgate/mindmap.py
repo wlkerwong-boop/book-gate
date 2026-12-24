@@ -58,7 +58,7 @@ blockquote {white-space:pre-wrap; margin:.6em 0; border-left:3px solid #76adab; 
 .tree {display:flex; align-items:center; width:max-content; margin:auto; padding:1.2em;
        overflow-wrap:anywhere; --line:2px solid #89acbd}
 h2,summary,li li {border-radius:.5em; padding:.65em 1em; margin:0; box-sizing:border-box}
-h2 {width:10em; background:#18334a; color:white; font-size:1.1em}
+h2 {width:11em; background:#18334a; color:white; font-size:1em}
 summary {width:13em; cursor:pointer; background:#d9f1ed; color:#144f48; font-weight:600}
 details[open] {display:grid; grid-template-columns:auto auto; align-items:center}
 ul {list-style:none; margin:0; padding:0 0 0 2em; position:relative}
@@ -69,7 +69,7 @@ ul:before,li:before,li:after {content:""; position:absolute; top:50%; width:1em}
 ul:before {left:0; border-top:var(--line)}
 @media(min-width:601px) {
     h2 {position:sticky; top:.75em; bottom:.75em}
-    h2:after {content:""; position:absolute; top:50%; left:100%; width:1rem; border-top:var(--line)}
+    h2:after {content:""; position:absolute; top:50%; left:100%; width:1em; border-top:var(--line)}
     .tree>ul:before {display:none}
 }
 li:before {left:-1em; border-top:var(--line)}

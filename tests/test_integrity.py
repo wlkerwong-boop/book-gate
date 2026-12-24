@@ -224,3 +224,10 @@ def test_each_number_required_even_in_large_batch(translation):
 def test_numeric_forms():
     assert not gates.check(["We saw 1,400 birds in 2019 and 12 in 2020."],
                            "二零一九年看见1400只鸟，2020年看见十二只。")
+
+
+def test_decade_format_consumes_the_whole_expression():
+    src = ["There were 50 people in the 1950s."]
+    assert not gates.check(src, "20 世纪 50 年代有 50 人。")
+    for text in ["20 世纪 50 年代有很多人。", "20 世纪 60 年代有 50 人。"]:
+        assert any("数字" in e for e in gates.check(src, text))

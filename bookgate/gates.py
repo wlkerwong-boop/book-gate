@@ -80,6 +80,11 @@ def _missing_numbers(src: str, dst: str) -> bool:
     def counts(text):
         return Counter(x.replace(",", "") for x in NUM.findall(text))
 
+    # 提示词指定 1950s → 20 世纪 50 年代。整组抵扣，不能再用 20 或 50 抵其他数字。
+    for year in re.findall(r"\b(\d{3}0)['’]?s\b", src, re.I):
+        century = int(year[:2]) + 1
+        pattern = rf"(?<![\d.]){century}\s*世纪\s*{year[2:]}\s*年代"
+        dst = re.sub(pattern, f" {year} ", dst, count=1)
     missing = counts(src) - counts(dst)
     if not missing:
         return False

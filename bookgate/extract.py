@@ -11,9 +11,12 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
+import xml.etree.ElementTree as ET
 import zipfile
 from html.parser import HTMLParser
+from urllib.parse import unquote, urlsplit
 
 LIG = {"ﬁ": "fi", "ﬂ": "fl", "ﬀ": "ff", "ﬃ": "ffi", "ﬄ": "ffl", "ﬅ": "ft", "ﬆ": "st"}
 LIG_RE = re.compile("|".join(LIG))
@@ -27,7 +30,7 @@ def clean(s: str) -> str:
 
 
 class _Blocks(HTMLParser):
-    BLOCK = {"p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "td", "figcaption"}
+    BLOCK = {"body", "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "td", "figcaption"}
     SKIP = {"script", "style", "head", "nav"}
 
     def __init__(self):
@@ -35,21 +38,21 @@ class _Blocks(HTMLParser):
         self.blocks: list[str] = []
         self._buf: list[str] = []
         self._skip = 0
-        self._in = False
+        self._in = 0
 
     def handle_starttag(self, tag, attrs):
         if tag in self.SKIP:
             self._skip += 1
         if tag in self.BLOCK:
             self._flush()
-            self._in = True
+            self._in += 1
 
     def handle_endtag(self, tag):
         if tag in self.SKIP and self._skip:
             self._skip -= 1
         if tag in self.BLOCK:
             self._flush()
-            self._in = False
+            self._in = max(0, self._in - 1)
 
     def handle_data(self, data):
         if self._skip or not self._in:
@@ -59,7 +62,7 @@ class _Blocks(HTMLParser):
 
     def _flush(self):
         text = clean(" ".join(self._buf))
-        if text and len(text) > 1:
+        if text:
             self.blocks.append(text)
         self._buf = []
 
@@ -79,36 +82,44 @@ def html_blocks(markup: str) -> list[str]:
 
 def epub_chapters(path: str) -> list[tuple[str, list[str]]]:
     """按 spine 顺序返回 [(标题, 段落列表)]。"""
-    z = zipfile.ZipFile(path)
+    with zipfile.ZipFile(path) as z:
+        return _read_spine(z)
+
+
+def _read_spine(z: zipfile.ZipFile) -> list[tuple[str, list[str]]]:
     names = z.namelist()
     opf = next((n for n in names if n.endswith(".opf")), None)
     if not opf:
         raise SystemExit("找不到 OPF，可能不是标准 epub")
-    root = os.path.dirname(opf)
-    opf_xml = z.read(opf).decode("utf-8", "ignore")
-    manifest = dict(re.findall(r'<item[^>]+id="([^"]+)"[^>]+href="([^"]+)"', opf_xml))
-    manifest.update({m[1]: m[0] for m in re.findall(r'<item[^>]+href="([^"]+)"[^>]+id="([^"]+)"', opf_xml)})
-    spine = re.findall(r'<itemref[^>]+idref="([^"]+)"', opf_xml)
+    root = posixpath.dirname(opf)
+    package = ET.fromstring(z.read(opf))
+    manifest = {item.get("id"): item.get("href")
+                for item in package.findall("{*}manifest/{*}item") if item.get("id")}
+    spine = [item.get("idref") for item in package.findall("{*}spine/{*}itemref")]
+    if not spine:
+        raise ValueError("EPUB 缺少阅读顺序 spine")
     titles = {}
     for m in re.finditer(r"<navPoint[^>]*>(.*?)</navPoint>", z.read(next((n for n in names if n.endswith(".ncx")), opf)).decode("utf-8", "ignore"), re.S):
         seg = m.group(1)
         t = re.search(r"<text>(.*?)</text>", seg, re.S)
         c = re.search(r'src="([^"#]+)', seg)
         if t and c:
-            titles[os.path.normpath(c.group(1))] = clean(re.sub(r"<[^>]+>", "", t.group(1)))
+            titles[posixpath.normpath(unquote(c.group(1)))] = clean(re.sub(r"<[^>]+>", "", t.group(1)))
 
     out = []
     for sid in spine:
         href = manifest.get(sid)
         if not href:
-            continue
-        rel = os.path.normpath(os.path.join(root, href))
+            raise ValueError(f"EPUB 找不到 spine 条目：{sid}")
+        href = unquote(urlsplit(href).path)
+        rel = posixpath.normpath(posixpath.join(root, href))
         if rel not in names:
-            continue
-        blocks = html_blocks(z.read(rel).decode("utf-8", "ignore"))
-        if sum(len(b) for b in blocks) < 200:
-            continue
-        out.append((titles.get(os.path.normpath(href), os.path.basename(href)), blocks))
+            raise ValueError(f"EPUB 缺少章节文件：{rel}")
+        blocks = html_blocks(z.read(rel).decode("utf-8-sig"))
+        if blocks:
+            out.append((titles.get(posixpath.normpath(href), posixpath.basename(href)), blocks))
+    if not out:
+        raise ValueError("EPUB 没有可提取的正文")
     return out
 
 

@@ -13,8 +13,9 @@ import os
 import re
 import uuid
 import zipfile
+from pathlib import Path
 
-from . import gates
+from . import gates, voice
 
 CSS = """@charset "utf-8";
 html, body { margin: 0; padding: 0; }
@@ -40,18 +41,27 @@ def assemble(root: str, sub: str = "out_voice", min_len: int = 0) -> list[dict]:
         parts = sorted([j for j in data["jobs"] if j["file"] == idx], key=lambda j: j["part"])
         paras = []
         for p in parts:
-            fp = os.path.join(root, sub, p["id"] + ".md")
-            if not os.path.exists(fp):
-                fp = os.path.join(root, "out", p["id"] + ".md")
-            if not os.path.exists(fp):
+            original = Path(root) / "out" / (p["id"] + ".md")
+            fp = Path(root) / sub / original.name
+            if not fp.exists() and sub == "out_voice":
+                fp = original
+            if not fp.is_file():
                 missing.append(p["id"])
                 continue
-            paras += gates.paragraphs(open(fp).read())
+            batch = gates.paragraphs(fp.read_text())
+            if fp.parent.name == "out_voice" and not voice.confirmed(original, fp, batch):
+                raise ValueError(f"批次 {p['id']} 尚未通过语义守门，请先运行 semantic")
+            if not batch or ("paras" in p and len(batch) != len(p["paras"])):
+                missing.append(p["id"])
+                continue
+            paras.extend(batch)
         title = titles.get(str(idx)) or titles.get(idx) or f"第 {int(idx) + 1} 章"
         if paras:
-            chapters.append({"title": title, "paras": paras, "missing": len(parts) - len(
-                [p for p in parts if os.path.exists(os.path.join(root, sub, p["id"] + ".md")) or
-                 os.path.exists(os.path.join(root, "out", p["id"] + ".md"))])})
+            chapters.append({"title": title, "paras": paras, "missing": 0})
+    if missing:
+        raise ValueError(f"缺失或不完整的批次共 {len(missing)} 个：{', '.join(missing)}")
+    if not chapters or ("files" in data and len(chapters) != len(data["files"])):
+        raise ValueError("章节为空或章节数与原书不符")
     json.dump(chapters, open(os.path.join(root, "chapters.json"), "w"), ensure_ascii=False, indent=1)
     return chapters
 

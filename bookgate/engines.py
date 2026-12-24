@@ -74,6 +74,8 @@ class CLIEngine(Engine):
             cmd = [t.replace("{prompt}", prompt) for t in tpl]
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
             out = r.stdout
+        if r.returncode:
+            raise RuntimeError(f"{self.kind} 退出码 {r.returncode}")
         return _strip_fence(out)
 
 

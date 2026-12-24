@@ -13,10 +13,12 @@
 from __future__ import annotations
 
 import getpass
+import hashlib
 import json
 import os
 import sys
 import time
+from pathlib import Path
 
 HOME = os.environ.get("BOOKGATE_HOME") or os.path.join(os.path.expanduser("~"), "Bookgate")
 WORK = os.path.join(HOME, "工作区")
@@ -257,24 +259,34 @@ def _src_chars(root: str) -> int:
                for f in os.listdir(d) if f.endswith(".txt"))
 
 
+def _digest(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def run_pipeline(book: str, title: str, author: str, prov: dict, key: str, args) -> str:
     from . import epub, extract, report, translate  # noqa: F401
 
     root = os.path.join(WORK, slug(title))
-    resumed = os.path.exists(os.path.join(root, "book.json"))
-    if resumed and not getattr(args, "yes", False):
-        say(f"\n  这本书以前做过一半，接着做还是从头来？")
-        c = ask("  接着做按回车，从头来输入 n: ", "")
-        if c.lower().startswith("n"):
-            import shutil
-            shutil.rmtree(root, ignore_errors=True)
-            resumed = False
-    os.makedirs(root, exist_ok=True)
-
-    if not os.path.exists(os.path.join(root, "book.json")):
-        resumed = False
-
-    if not resumed:
+    identity = {"source": _digest(book), "format": Path(book).suffix.lower(),
+                "pages": getattr(args, "pages", "") or "", "ocr": bool(getattr(args, "ocr", False)),
+                "max_words": getattr(args, "max_words", 1800)}
+    manifest = Path(root) / "workspace.json"
+    jobs_path = Path(root) / "jobs.json"
+    resumed = os.path.exists(root)
+    if resumed:
+        if (not manifest.is_file() or not jobs_path.is_file() or not (Path(root) / "book.json").is_file()
+                or json.loads(manifest.read_text()) != dict(identity, jobs=_digest(jobs_path))):
+            raise SystemExit("工作区来源或切批记录缺失、不匹配。请换一个书名或移走旧工作区后重试。")
+        if not getattr(args, "yes", False):
+            if ask("  接着做按回车，退出输入 n: ", "").lower().startswith("n"):
+                raise SystemExit("请换一个书名或移走旧工作区后重新开始。")
+        data = translate.load_jobs(root)
+    else:
+        os.makedirs(root)
         say("\n  正在从书里取文字……")
         t = time.time()
         info = extract_book(book, root, args)
@@ -294,13 +306,13 @@ def run_pipeline(book: str, title: str, author: str, prov: dict, key: str, args)
         json.dump(cfg, open(os.path.join(root, "bookgate.json"), "w"),
                   ensure_ascii=False, indent=1)
 
-    if not os.path.exists(os.path.join(root, "jobs.json")):
         data = translate.build_jobs(root, getattr(args, "max_words", 1800))
+        if _digest(book) != identity["source"]:
+            raise SystemExit("抽取期间原书发生变化，请换一个工作区重试。")
+        manifest.write_text(json.dumps(dict(identity, jobs=_digest(jobs_path))))
         n = len(data["jobs"])
         say(f"\n  切成 {n} 批（每批约一千八百字，模型一次能稳稳吃完的量）")
         say("  一次不会跑完就结束：中途关掉窗口也没事，重新双击会接着做。")
-    else:
-        data = translate.load_jobs(root)
 
     eng = make_engine(prov, key, root, args)
     if not resumed:
@@ -313,6 +325,11 @@ def run_pipeline(book: str, title: str, author: str, prov: dict, key: str, args)
     ok, fail = stats.get("ok", 0), stats.get("fail", 0)
     say(f"\n  这一轮：新翻好 {ok} 批，之前已有的 {stats.get('skip', 0)} 批，"
         f"被打回 {fail} 批（用时 {time.time() - t:.0f} 秒）")
+
+    if stats.get("quota"):
+        raise SystemExit(2)
+    if fail or ok + stats.get("skip", 0) != len(data["jobs"]):
+        raise SystemExit(1)
 
     left = 0
     for j in data["jobs"]:
@@ -328,10 +345,10 @@ def run_pipeline(book: str, title: str, author: str, prov: dict, key: str, args)
     out = getattr(args, "out", None) or os.path.join(OUT, slug(title) + ".epub")
     info = epub.build(root, out, title, author or "佚名", cover=getattr(args, "cover", None))
     qa = epub.qa(out)
+    if not qa["ok"]:
+        raise SystemExit(f"电子书体检有问题：{qa.get('problems')}")
     say(f"  ✓ 做好了：{info['path']}")
     say(f"    {info['chapters']} 章、{info['cjk']:,} 个汉字，文件 {info['bytes'] / 1024 / 1024:.1f} MB")
-    if not qa.get("ok", True):
-        say(f"    ⚠ 电子书体检有问题：{qa.get('problems')}")
     say(f"    用手机或电脑的阅读器（Apple 图书、微信读书、多看）打开就能看。")
     return out
 

@@ -204,6 +204,7 @@ bookgate style   --root mybook               # 风格漂移体检（文学必查
 bookgate report  --root mybook               # 一页质量报告 → mybook/report.md
 
 bookgate voice   --root mybook               # 文风层（可选，但建议）
+bookgate semantic --root mybook              # 使用 voice 后，先确认改写再拼书
 bookgate build   --root mybook --out 中文版.epub \
         --title "书名" --author "作者" --cover cover.jpg
 bookgate qa      中文版.epub                  # 体检

@@ -11,11 +11,10 @@ from __future__ import annotations
 
 import json
 import os
-import re
-import threading
-from typing import Callable
+from pathlib import Path
 
 from . import gates
+from .translate import BatchResult, batch_digest, load_jobs, run_batches
 
 VOICE_RULES = """你是中文出版编辑。下面是一部从外文译来的书稿，事实已经校过，现在只做一件事：把它改成像中文作者写的。
 
@@ -69,82 +68,101 @@ def voice_pass(root: str, engine, concurrency: int = 3, rules: str = VOICE_RULES
     """逐批改写；机械守门不过的段落保留原文。产出 root/out_voice/<id>.md。"""
     src, dst = os.path.join(root, "out"), os.path.join(root, "out_voice")
     os.makedirs(dst, exist_ok=True)
-    jobs = [j for j in json.load(open(os.path.join(root, "jobs.json")))["jobs"]
-            if os.path.exists(os.path.join(src, j["id"] + ".md"))]
-    lock = threading.Lock()
+    jobs = load_jobs(root)["jobs"]
     stats = {"ok": 0, "skip": 0, "fail": 0, "blocked": 0}
 
     def work(job):
         jid = job["id"]
         target = os.path.join(dst, jid + ".md")
-        if os.path.exists(target) and os.path.getsize(target) > 100:
-            return jid, "skip"
         text = open(os.path.join(src, jid + ".md")).read().strip()
         n = len(gates.paragraphs(text))
+        if not n:
+            return BatchResult("fail", "原译文为空")
+        if os.path.isfile(target) and len(gates.paragraphs(Path(target).read_text())) == n:
+            return BatchResult("skip")
         out = engine.complete(rules + f"\n【本次任务】共 {n} 段。\n\n【译文】\n" + text)
         merged, blocked = _mech_guard(text, out)
         if merged is None:
-            return jid, f"FAIL 段数不符"
-        open(target, "w").write("\n\n".join(merged))
-        return jid, f"ok blocked={blocked}"
+            return BatchResult("fail", "段数不符")
+        Path(target + ".raw").write_text("\n\n".join(merged))
+        os.replace(target + ".raw", target)
+        return BatchResult("ok", f"blocked={blocked}", blocked=blocked)
 
-    def worker():
-        while True:
-            try:
-                job = jobs.pop()
-            except IndexError:
-                return
-            jid, res = work(job)
-            with lock:
-                stats[res.split()[0].lower()] += 1
-                if res.startswith("ok"):
-                    stats["blocked"] += int(res.split("=")[-1])
-                print(f"{jid} {res}", flush=True)
+    return run_batches(jobs, concurrency, work, stats)
 
-    ts = [threading.Thread(target=worker) for _ in range(max(1, concurrency))]
-    [t.start() for t in ts]
-    [t.join() for t in ts]
-    return stats
+
+def _verdicts(raw, size):
+    rows = json.loads(raw)
+    if not isinstance(rows, list) or len(rows) != size:
+        raise ValueError("判决数量错误")
+    decisions = {}
+    for row in rows:
+        n = row["n"]
+        verdict = row["verdict"]
+        if type(n) is not int or not 1 <= n <= size or n in decisions:
+            raise ValueError("判决编号错误")
+        if verdict not in ("same", "add", "drop", "shift"):
+            raise ValueError("未知判决")
+        decisions[n] = verdict
+    return decisions
+
+
+def confirmed(source: Path, target: Path, batch: list[str]) -> bool:
+    if not source.is_file():
+        return False
+    old = gates.paragraphs(source.read_text())
+    receipt = target.with_suffix(".semantic")
+    return old == batch or (receipt.is_file() and receipt.read_text() == batch_digest(old, batch))
 
 
 def semantic_guard(root: str, judge, batch: int = 12) -> dict:
     """逐段判等价；判 out 的段落退回原文。judge 只回答 same/add/drop/shift。"""
     src, dst = os.path.join(root, "out"), os.path.join(root, "out_voice")
-    total = reverted = 0
-    for name in sorted(os.listdir(dst)):
-        if not name.endswith(".md"):
+    if batch < 1:
+        raise ValueError("batch 必须为正数")
+    total = reverted = failed = 0
+    if not os.path.isdir(dst):
+        raise SystemExit("找不到改写目录，请先运行 voice")
+    for target in sorted(Path(dst).glob("*.md")):
+        source = Path(src) / target.name
+        if not source.is_file():
+            failed += 1
             continue
-        a, b = os.path.join(src, name), os.path.join(dst, name)
-        if not os.path.exists(a):
-            continue
-        old, new = gates.paragraphs(open(a).read()), gates.paragraphs(open(b).read())
-        if len(old) != len(new):
+        old = gates.paragraphs(source.read_text())
+        new = gates.paragraphs(target.read_text())
+        if not old:
+            failed += 1
             continue
         diff = [(i, o, n) for i, (o, n) in enumerate(zip(old, new)) if o != n]
-        if not diff:
-            continue
-        flags = {}
-        for s in range(0, len(diff), batch):
-            chunk = diff[s:s + batch]
-            body = "\n\n".join(f"【{k + 1}】\n改写前：{o}\n改写后：{n}" for k, (_, o, n) in enumerate(chunk))
-            raw = judge.complete(SEMANTIC_RULES + "\n\n" + body)
-            m = re.search(r"\[.*\]", raw, re.S)
-            if not m:
-                continue
-            try:
-                for it in json.loads(m.group(0)):
-                    if it.get("verdict") != "same":
-                        flags[chunk[int(it["n"]) - 1][0]] = it.get("verdict")
-            except Exception:
-                continue
-        if flags:
-            fixed = list(new)
-            for i in flags:
-                fixed[i] = old[i]
-            open(b, "w").write("\n\n".join(fixed))
-            reverted += len(flags)
-        total += len(diff)
-    return {"rewritten": total, "reverted": reverted,
+        fixed = old.copy()
+        if len(old) != len(new):
+            failed += 1
+            reverted += len(new)
+            total += len(new)
+        else:
+            total += len(diff)
+            for s in range(0, len(diff), batch):
+                chunk = diff[s:s + batch]
+                body = "\n\n".join(f"【{k + 1}】\n改写前：{o}\n改写后：{n}"
+                                   for k, (_, o, n) in enumerate(chunk))
+                try:
+                    raw = judge.complete(SEMANTIC_RULES + "\n\n" + body)
+                    decisions = _verdicts(raw, len(chunk))
+                except (Exception, SystemExit):
+                    failed += 1
+                    reverted += len(chunk)
+                    continue
+                for k, (i, _, text) in enumerate(chunk, 1):
+                    if decisions[k] == "same":
+                        fixed[i] = text
+                    else:
+                        reverted += 1
+        if fixed != new:
+            tmp = target.with_suffix(".raw")
+            tmp.write_text("\n\n".join(fixed))
+            os.replace(tmp, target)
+        target.with_suffix(".semantic").write_text(batch_digest(old, fixed))
+    return {"rewritten": total, "reverted": reverted, "fail": failed,
             "rate": round(reverted / max(total, 1) * 100, 1)}
 
 

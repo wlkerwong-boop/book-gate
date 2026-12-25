@@ -306,6 +306,23 @@ def test_stitch_respects_bookmark_even_on_blank_page():
     assert pages[2] == ["opening from scanned chapter continued on next page."]
 
 
+def test_merged_sections_keep_printed_headings(tmp_path):
+    fitz = pytest.importorskip("fitz")
+    from bookgate import pdfx
+
+    path = tmp_path / "short.pdf"
+    with fitz.open() as doc:
+        for i in range(1, 10):
+            page = doc.new_page()
+            page.insert_text((60, 150), f"Section {i}")
+            page.insert_text((60, 190), "A brief section with a small amount of text.")
+        doc.set_toc([[1, f"Section {i}", i] for i in range(1, 10)])
+        doc.save(path)
+    assert pdfx.extract_pdf(str(path), str(tmp_path))["chapters"] == 1
+    text = (tmp_path / "src/00.txt").read_text()
+    assert all(text.count(f"Section {i}") == 1 for i in range(1, 10))
+
+
 def test_nine_bookmarks_count_ocr_text(tmp_path, monkeypatch):
     fitz = pytest.importorskip("fitz")
     from bookgate import pdfx

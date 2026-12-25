@@ -388,7 +388,9 @@ def _heads_from_toc(doc, npages: int, lo: int = 0):
         if lo <= pi < lo + npages:
             out.append((pi - lo, t[1].strip()))
             target = t[3].get("to")
-            if pi > lo and hasattr(target, "y"):
+            if pi == lo:
+                offsets.setdefault(0, (0, t[1].strip()))
+            elif hasattr(target, "y"):
                 point = target * doc[pi].derotation_matrix
                 offsets.setdefault(pi - lo, (point.y, t[1].strip()))
     return out, offsets
@@ -623,10 +625,12 @@ def extract_pdf(path: str, root: str, ocr: bool = False, ocr_lang: str = "chi_si
         before = [ln for ln in kept if ln["y1"] < boundary]
         after = [ln for ln in kept if ln["y1"] >= boundary]
         cut = min([boundary] + [ln["y0"] for ln in after])
+        items = []
         if after and title and after[0]["text"].strip() == title:
+            items.append((after[0]["y0"], title))
             after = after[1:]
-        items = [(y0, p) for group in (before, after) if group for col in _columns(group)
-                 for p, y0 in _paragraphs(col, body, pos=True)]
+        items.extend((y0, p) for group in (before, after) if group for col in _columns(group)
+                     for p, y0 in _paragraphs(col, body, pos=True))
         items += [(t["y0"], t["text"]) for t in tables]
         if ocr and doc[lo + pi].get_image_info():
             items.extend(_image_paragraphs(doc[lo + pi], ocr_lang, ocr_dpi))

@@ -1,4 +1,5 @@
 import io
+import html
 import json
 import re
 from unittest.mock import Mock
@@ -158,6 +159,22 @@ def test_unverified_quote_stops_before_synthesis(tmp_path, book):
     with pytest.raises(ValueError, match="逐字"):
         reading.understand(tmp_path, "书", engine)
     assert engine.complete.call_count == 2
+
+
+def test_markdown_external_images_are_plain_text(tmp_path, book):
+    extract.from_text(book, str(tmp_path))
+    data = reading.understand(tmp_path, "书", Reader())
+    image = "![图](https://example.invalid/image.png)"
+    raw = '<img src="https://example.invalid/image.png">'
+    data["chapters"][0]["parts"][0]["quote"] = image
+    data["summary"] = raw
+    data["topics"][0]["example"] = image
+    data["title"] = "![图][封面]"
+    notes = reading.markdown(data)
+    assert "![" not in notes and "<img" not in notes
+    assert html.unescape(notes).count(image) == 2
+    assert raw in html.unescape(notes)
+    assert data["chapters"][0]["parts"][0]["quote"] == image
 
 
 @pytest.mark.parametrize("command", ["notes", "mindmap"])

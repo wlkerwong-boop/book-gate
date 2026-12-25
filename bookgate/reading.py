@@ -141,17 +141,26 @@ def understand(root, title, engine, progress=print):
     return dict(book, chapters=chapters)
 
 
+# 用字符实体保留显示文本，避免摘录或模型输出被解析为 Markdown 图片或 HTML。
+_LITERAL = str.maketrans({char: f"&#{ord(char)};" for char in "&<>![]\\`*_~#|"})
+
+
+def _literal(text):
+    return " ".join(text.splitlines()).translate(_LITERAL)
+
+
 def markdown(book):
     lines = []
     for i, section in enumerate([book, *book["chapters"]]):
         heading = f"## 第 {i} 章 · " if i else "# "
-        lines.extend([heading + section["title"], "", section["summary"], ""])
+        lines.extend([heading + _literal(section["title"]), "", _literal(section["summary"]), ""])
         label = "章内块" if i else "章节"
         for topic in section["topics"]:
-            lines.extend(["### " + topic["title"], ""])
+            lines.extend(["### " + _literal(topic["title"]), ""])
             for key, name in FIELDS.items():
-                lines.append(f"- **{name}**　{topic[key]}")
+                lines.append(f"- **{name}**　{_literal(topic[key])}")
             lines.extend([f"- 来源范围（{label}） " + "、".join(map(str, topic["sources"])), ""])
         for n, part in enumerate(section.get("parts", []), 1):
-            lines.extend([f"**块 {n}**　{part['summary']}", "", "> " + part["quote"], ""])
-    return "\n".join(line.replace("<", "&lt;") for line in lines)
+            lines.extend([f"**块 {n}**　{_literal(part['summary'])}", "",
+                          "> " + _literal(part["quote"]), ""])
+    return "\n".join(lines)

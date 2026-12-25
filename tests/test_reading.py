@@ -277,6 +277,24 @@ def test_short_ocr_paragraph_beside_long_text():
         "关键结论。", "A much longer paragraph."]
 
 
+def test_midpage_bookmark_keeps_continuation_in_previous_chapter(tmp_path):
+    fitz = pytest.importorskip("fitz")
+    from bookgate import pdfx
+
+    path = tmp_path / "middle.pdf"
+    with fitz.open() as doc:
+        doc.new_page().insert_text((60, 300), "The reader followed the winding path through the forest")
+        page = doc.new_page()
+        page.insert_text((60, 100), "until the river came into view.")
+        page.insert_text((60, 300), "Second")
+        page.insert_text((60, 400), "another chapter begins here with new material.")
+        doc.set_toc([[1, "First", 1], [1, "Second", 2, 300]])
+        doc.save(path)
+    pdfx.extract_pdf(str(path), str(tmp_path))
+    assert "forest until the river" in (tmp_path / "src/00.txt").read_text()
+    assert (tmp_path / "src/01.txt").read_text().startswith("Second\n\nanother chapter")
+
+
 def test_stitch_respects_bookmark_even_on_blank_page():
     from bookgate import pdfx
 

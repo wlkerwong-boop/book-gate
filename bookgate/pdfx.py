@@ -376,17 +376,21 @@ def _stitch(per_page_paras: list[list[str]], starts: set[int]) -> None:
             prev = paras
 
 
-def _heads_from_toc(doc, npages: int, lo: int = 0) -> list[tuple[int, str]]:
+def _heads_from_toc(doc, npages: int, lo: int = 0):
     """书签页码是绝对页号；--pages 截取后要减掉起点，否则章边界全错位。"""
-    toc = doc.get_toc() or []
+    toc = doc.get_toc(simple=False) or []
     if len(toc) < 2:
-        return []
+        return [], {}
     out = []
+    offsets = {}
     for t in toc:
         pi = t[2] - 1
         if lo <= pi < lo + npages:
             out.append((pi - lo, t[1].strip()))
-    return out
+            target = t[3].get("to")
+            if pi > lo and hasattr(target, "y"):
+                offsets.setdefault(pi - lo, (target.y, t[1].strip()))
+    return out, offsets
 
 
 def _heads_from_size(pages: list[list[dict]], body: float) -> list[tuple[int, str]]:
@@ -604,23 +608,39 @@ def extract_pdf(path: str, root: str, ocr: bool = False, ocr_lang: str = "chi_si
         return _extract_ocr(path, root, doc, lo, hi, ocr_lang, ocr_dpi)
 
     cleaned = _drop_noise(all_lines)
+    heads, offsets = _heads_from_toc(doc, len(cleaned), lo)
+    if not heads:
+        heads = _heads_from_size(cleaned, body)
 
     per_page_paras: list[list[str]] = []
     per_page_notes: list[list[str]] = []
     for pi, lines in enumerate(cleaned):
         kept, notes = _split_footnotes(lines, body) if footnotes != "inline" else (lines, [])
         tables, kept = _page_tables(kept, body)
-        items = [(y0, p) for col in _columns(kept) for p, y0 in _paragraphs(col, body, pos=True)]
+        # 页中书签上方仍属前章。先拆行，避免标题与前章末句被并为一段。
+        boundary, title = offsets.get(pi, (0, ""))
+        before = [ln for ln in kept if ln["y1"] < boundary]
+        after = [ln for ln in kept if ln["y1"] >= boundary]
+        cut = min([boundary] + [ln["y0"] for ln in after])
+        if after and title and after[0]["text"].strip() == title:
+            after = after[1:]
+        items = [(y0, p) for group in (before, after) if group for col in _columns(group)
+                 for p, y0 in _paragraphs(col, body, pos=True)]
         items += [(t["y0"], t["text"]) for t in tables]
         if ocr and doc[lo + pi].get_image_info():
             items.extend(_image_paragraphs(doc[lo + pi], ocr_lang, ocr_dpi))
             if not items:
                 print(f"请核对第 {lo + pi + 1} 页，OCR 未取到文字，可能是无字插图或识别失败。")
         items.sort(key=lambda x: x[0])
+        if boundary:
+            leading = [text for y, text in items if y < cut]
+            if leading:
+                _stitch([per_page_paras[-1], leading], set())
+                per_page_paras[-1].extend(leading)
+                items = [(y, text) for y, text in items if y >= cut]
         per_page_paras.append([t for _, t in items])
         per_page_notes.append(_paragraphs(notes, body) if notes else [])
 
-    heads = _heads_from_toc(doc, len(cleaned), lo) or _heads_from_size(cleaned, body)
     _stitch(per_page_paras, {pi for pi, _ in heads})
     for i, paras in enumerate(per_page_paras):      # 缝合后可能又冒出巨段
         per_page_paras[i] = _split_huge(paras, pos=False)

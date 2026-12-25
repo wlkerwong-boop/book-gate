@@ -270,8 +270,10 @@ def write_book(path: str, chapters: list[tuple[str, list[str]]], outdir: str) ->
     index = []
     for i, (title, blocks) in enumerate(chapters):
         fn = f"{i:02d}.txt"
-        open(os.path.join(outdir, fn), "w").write("\n\n".join(blocks))
+        with open(os.path.join(outdir, fn), "w", encoding="utf-8") as output:
+            output.write("\n\n".join(blocks))
         index.append({"i": i, "title": title, "file": fn,
                       "paras": len(blocks), "words": sum(len(re.findall(r"[A-Za-z][A-Za-z'\-]+", b)) for b in blocks)})
-    json.dump(index, open(os.path.join(os.path.dirname(outdir), "book.json"), "w"), ensure_ascii=False, indent=1)
+    with open(os.path.join(os.path.dirname(outdir), "book.json"), "w", encoding="utf-8") as output:
+        json.dump(index, output, ensure_ascii=False, indent=1)
     return {"chapters": len(index), "words": sum(x["words"] for x in index), "paras": sum(x["paras"] for x in index)}

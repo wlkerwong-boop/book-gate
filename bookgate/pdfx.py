@@ -520,7 +520,8 @@ def _extract_ocr(path: str, root: str, doc, lo: int, hi: int,
         book.append({"i": len(book), "file": name, "title": title, "title_prefix": True, "paras": len(parts),
                      "words": len(re.findall(r"[A-Za-z][A-Za-z'\-]+", body)),
                      "chars": len(body)})
-    json.dump(book, open(os.path.join(root, "book.json"), "w"), ensure_ascii=False, indent=1)
+    with open(os.path.join(root, "book.json"), "w", encoding="utf-8") as output:
+        json.dump(book, output, ensure_ascii=False, indent=1)
     return {"chapters": len(book), "chars": sum(b["chars"] for b in book),
             "pages": hi - lo + 1, "engine": f"tesseract:{lang}"}
 
@@ -552,7 +553,8 @@ def _extract_pdftotext(path: str, root: str) -> dict:
         book.append({"i": len(book), "file": name, "title": title, "title_prefix": True, "paras": len(paras),
                      "words": len(re.findall(r"[A-Za-z][A-Za-z'\-]+", " ".join(paras))),
                      "chars": sum(len(x) for x in paras)})
-    json.dump(book, open(os.path.join(root, "book.json"), "w"), ensure_ascii=False, indent=1)
+    with open(os.path.join(root, "book.json"), "w", encoding="utf-8") as output:
+        json.dump(book, output, ensure_ascii=False, indent=1)
     return {"chapters": len(book), "chars": sum(b["chars"] for b in book),
             "pages": len(pages), "engine": "pdftotext"}
 
@@ -640,6 +642,7 @@ def extract_pdf(path: str, root: str, ocr: bool = False, ocr_lang: str = "chi_si
     if not book:
         raise SystemExit("PDF 里没有取到正文（可能整本都是图片或图表）。")
 
-    json.dump(book, open(os.path.join(root, "book.json"), "w"), ensure_ascii=False, indent=1)
+    with open(os.path.join(root, "book.json"), "w", encoding="utf-8") as output:
+        json.dump(book, output, ensure_ascii=False, indent=1)
     return {"chapters": len(book), "chars": sum(b["chars"] for b in book),
             "pages": len(all_lines), "engine": "pymupdf"}

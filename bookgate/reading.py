@@ -120,7 +120,7 @@ def _synthesize(engine, title, items, whole):
 
 def understand(root, title, engine, progress=print):
     root = Path(root)
-    index = json.loads((root / "book.json").read_text())
+    index = json.loads((root / "book.json").read_text(encoding="utf-8"))
     if not index:
         raise ValueError("没有取到正文，无法生成全书笔记")
     chapters = []

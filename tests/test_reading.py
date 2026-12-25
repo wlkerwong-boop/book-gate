@@ -56,6 +56,27 @@ def test_missing_book_before_key(monkeypatch):
         cli.main(["wizard", "--book", "missing.epub", "--yes"])
 
 
+def test_direct_notes_with_legacy_default_encoding(book, tmp_path, monkeypatch):
+    original = io.open
+
+    def legacy_open(file, mode="r", buffering=-1, encoding=None, *args, **kwargs):
+        if "b" not in mode and encoding is None:
+            encoding = "cp1252"
+        return original(file, mode, buffering, encoding, *args, **kwargs)
+
+    with original(book, "w", encoding="utf-8") as source:
+        source.write("# 起点\n一段中文正文。")
+    monkeypatch.setattr("builtins.open", legacy_open)
+    monkeypatch.setattr(io, "open", legacy_open)
+    monkeypatch.setattr(wizard, "make_engine", Mock(return_value=Reader()))
+    target = tmp_path / "notes"
+    assert cli.main(["notes", "--book", book, "--provider", "ollama",
+                     "--out", str(target), "--yes"]) == 0
+    chapter = json.loads((target / "reading.json").read_text(encoding="utf-8"))["chapters"][0]
+    assert chapter["title"] == "起点"
+    assert chapter["parts"][0]["quote"] == "一段中文正文。"
+
+
 class Reader:
     def __init__(self, defect=None):
         self.read = []

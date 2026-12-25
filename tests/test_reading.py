@@ -328,6 +328,32 @@ def test_midpage_notes_follow_citations(tmp_path):
     assert "Later source" in second and "Original source" not in second
 
 
+def test_right_column_table_after_bookmark(tmp_path):
+    fitz = pytest.importorskip("fitz")
+    from bookgate import pdfx
+
+    path = tmp_path / "table.pdf"
+    with fitz.open() as doc:
+        doc.new_page().insert_text((60, 200), "The first chapter starts here.")
+        page = doc.new_page()
+        page.insert_text((60, 250), "The left column belongs to the first chapter.")
+        page.insert_text((330, 150), "Previous chapter ends here.")
+        page.insert_text((330, 200), "Second")
+        page.insert_text((330, 235), "The following table lists results.")
+        for row, cells in enumerate([("Group", "Total", "Mean"), ("Blue", "12", "6")]):
+            for col, cell in enumerate(cells):
+                page.insert_text((330 + col * 70, 270 + row * 15), cell)
+        target = {"kind": fitz.LINK_GOTO, "page": 1, "to": fitz.Point(330, 200)}
+        doc.set_toc([[1, "First", 1], [1, "Second", 2, target]])
+        doc.save(path)
+    pdfx.extract_pdf(str(path), str(tmp_path))
+    first = (tmp_path / "src/00.txt").read_text()
+    second = (tmp_path / "src/01.txt").read_text()
+    assert "Previous chapter" in first and "Group" not in first
+    assert second.index("following table") < second.index("Group | Total | Mean")
+    assert "Blue | 12 | 6" in second
+
+
 def test_bookmark_splits_only_its_column(tmp_path):
     fitz = pytest.importorskip("fitz")
     from bookgate import pdfx

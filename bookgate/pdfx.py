@@ -275,7 +275,7 @@ def _page_tables(lines: list[dict], body: float) -> tuple[list[dict], list[dict]
     if len(run) >= 2:
         blocks.append(run)
 
-    tables = [{"y0": b[0][0],
+    tables = [{"x0": min(cells[0]["x0"] for _, cells in b), "y0": b[0][0],
                "text": "\n".join(" | ".join(c["text"] for c in cells) for _, cells in b)}
               for b in blocks]
     in_table = {id(c) for b in blocks for _, cells in b for c in cells}
@@ -675,7 +675,7 @@ def extract_pdf(path: str, root: str, ocr: bool = False, ocr_lang: str = "chi_si
     for pi, lines in enumerate(cleaned):
         kept, notes = _split_footnotes(lines, body) if footnotes != "inline" else (lines, [])
         tables, kept = _page_tables(kept, body)
-        extras = [(0, t["y0"], t["text"]) for t in tables]
+        extras = [(t["x0"], t["y0"], t["text"]) for t in tables]
         if ocr and doc[lo + pi].get_image_info():
             extras.extend(_image_paragraphs(doc[lo + pi], ocr_lang, ocr_dpi))
             if not extras and not kept:

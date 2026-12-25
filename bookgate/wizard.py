@@ -12,7 +12,7 @@
 """
 from __future__ import annotations
 
-from contextlib import suppress
+import tempfile
 import getpass
 import hashlib
 import json
@@ -72,7 +72,7 @@ WIN_RESERVED = {"CON", "PRN", "AUX", "NUL"} | {f"COM{i}" for i in range(1, 10)} 
 
 
 def slug(s: str) -> str:
-    """书名 → 文件夹名。Windows 不允许 <>:"/\|?* 和结尾的点/空格，这里一并处理。"""
+    r"""书名 → 文件夹名。Windows 不允许 <>:"/\|?* 和结尾的点/空格，这里一并处理。"""
     bad = set('<>:"/\\|?*') | {chr(i) for i in range(32)}
     s = "".join(c if (c.isalnum() or c in " -_（）()《》" or c == "　") and c not in bad
                 else "_" for c in s).strip(" .")
@@ -112,10 +112,15 @@ def pick_provider(args) -> dict:
         for name, pid, kind, note, need in CHOICES:
             if pid == args.provider:
                 return {"name": name, "id": pid, "kind": kind, "note": note, "need": need}
-        return {"name": args.provider, "id": args.provider, "kind": "api",
-                "note": "", "need": True}
+        from . import providers
+        if args.provider in providers.CLI_PRESETS:
+            return dict(name=args.provider, id=args.provider, kind="cli", need=False)
+        if args.provider not in providers.API_PRESETS:
+            raise SystemExit("未知 AI，请用 bookgate providers 查看支持的服务。")
+        return dict(name=args.provider, id=args.provider, kind="api",
+                    need=bool(providers.API_PRESETS[args.provider][1]))
 
-    head(1, "先选一个 AI 帮你翻")
+    head(2, "选择处理这本书的 AI")
     for i, (name, pid, kind, note, need) in enumerate(CHOICES, 1):
         mark = "要 key" if need else "不要 key"
         say(f"  {i}) {name:<16}{note}（{mark}）")
@@ -143,8 +148,10 @@ def get_key(prov: dict, args) -> str:
         key = load_saved_key(prov["id"])
         if key:
             say(f"\n  上次存过 {prov['name']} 的 key，直接用了（想换就删掉 {KEYDIR}）。")
+    if not key and getattr(args, "yes", False):
+        raise SystemExit(f"缺少密钥，请设置 {env} 或选择本机 Ollama。")
     if not key:
-        head(2, f"填 {prov['name']} 的 key")
+        head(3, f"填 {prov['name']} 的 key")
         say("  key 是一长串字母，在服务商网站后台的「API 密钥」里能生成。")
         say("  粘贴进来按回车就行（屏幕上看不到字，是正常的）。")
         say()
@@ -189,15 +196,32 @@ def test_engine(eng, prov: dict) -> None:
     say(f"  ✓ 通了（{time.time() - t:.1f} 秒）")
 
 
+FORMATS = {".epub", ".pdf", ".txt", ".md"}
+
+
+def shelf():
+    return Path(HOME) / "书架"
+
+
 def pick_book(args) -> str:
     if getattr(args, "book", None):
-        return args.book
-    head(3, "书在哪")
+        book = Path(args.book).expanduser()
+        if not book.is_file() or book.suffix.lower() not in FORMATS:
+            raise SystemExit("请上传存在的 EPUB、PDF、TXT 或 MD 文件。")
+        return str(book)
+    if args.yes:
+        raise SystemExit("请用 --book 上传电子书。")
+    head(1, "上传电子书")
     say("  支持三种：epub（最好）、pdf、txt / markdown。")
-    say("  把这几个文件直接拖进这个窗口，路径会自动填上，然后回车。")
+    say("  拖入一个文件或粘贴路径后按回车。")
+    books = local_books("")
+    for i, book in enumerate(books, 1):
+        say(f"  {i}) {book.name}")
     say()
     while True:
-        p = ask("  书的路径: ")
+        p = ask("  书的路径或书架编号: ")
+        if p.isdecimal() and 1 <= int(p) <= len(books):
+            return str(books[int(p) - 1])
         p = os.path.expanduser(p.replace("\\ ", " "))
         if not p:
             say("  还没填。拖进来或者手打路径都行。")
@@ -206,10 +230,72 @@ def pick_book(args) -> str:
             say(f"  找不到这个文件：{p}")
             continue
         ext = os.path.splitext(p)[1].lower()
-        if ext not in (".epub", ".pdf", ".txt", ".md"):
+        if ext not in FORMATS:
             say(f"  这个格式（{ext}）还不会处理，换 epub / pdf / txt。")
             continue
         return p
+
+
+def local_books(query):
+    return sorted(p for p in shelf().glob("*") if p.is_file()
+                  and p.suffix.lower() in FORMATS and query.casefold() in p.stem.casefold())
+
+
+def find_books(args):
+    from urllib.parse import urlencode
+    from urllib.request import Request, urlopen
+    import re
+    import shutil
+
+    query = args.query
+    if query is None and not args.book and not args.yes:
+        say("找书 · 1 上传电子书到本机书架   2 搜书架   3 搜 Open Library")
+        choice = ask("编号 [1]: ", "1")
+        if choice in ("2", "3"):
+            args.online = choice == "3"
+            query = ask("关键词（本地留空列出全部）: ")
+        elif choice != "1":
+            raise SystemExit("请输入 1、2 或 3。")
+    if args.book or query is None and not args.yes:
+        source = Path(pick_book(args))
+        shelf().mkdir(parents=True, exist_ok=True)
+        target = shelf() / source.name
+        if target.exists():
+            if _digest(source) != _digest(target):
+                raise SystemExit("书架已有同名不同内容的文件，请改名再上传。")
+        else:
+            with tempfile.TemporaryDirectory(dir=shelf()) as tmp:
+                copy = Path(tmp) / source.name
+                shutil.copyfile(source, copy)
+                os.link(copy, target)
+        say("已加入书架：", target)
+        if query is None:
+            return 0
+    query = (query or "").strip()
+    matches = local_books(query)
+    for path in matches:
+        say(path)
+    if not matches:
+        say("本机书架没有匹配项，可用 --book 上传电子书。")
+    if args.online:
+        if not query:
+            raise SystemExit("在线找书需要关键词。")
+        params = urlencode(dict(q=query, fields="key,title,author_name", limit=10))
+        request = Request("https://openlibrary.org/search.json?" + params,
+                          headers={"User-Agent": "Bookgate/0.1 (book search)"})
+        try:
+            with urlopen(request, timeout=10) as response:
+                docs = json.load(response)["docs"]
+            if not docs:
+                say("Open Library 没有匹配项。")
+            for doc in docs:
+                if re.fullmatch(r"/works/OL\d+W", doc["key"]):
+                    say(doc["title"], "、".join(doc.get("author_name") or ["作者未核实"]),
+                        "https://openlibrary.org" + doc["key"])
+        except (OSError, ValueError, KeyError, TypeError):
+            say("在线书目未核实，请稍后重试。本机书架仍可使用。")
+            return 1
+    return 0
 
 
 def extract_book(path: str, root: str, args) -> dict:
@@ -287,36 +373,32 @@ def run_pipeline(book: str, title: str, author: str, prov: dict, key: str, args)
                 raise SystemExit("请换一个书名或移走旧工作区后重新开始。")
         data = translate.load_jobs(root)
     else:
-        os.makedirs(root)
-        say("\n  正在从书里取文字……")
-        t = time.time()
-        try:
-            info = extract_book(book, root, args)
-        except (Exception, SystemExit, KeyboardInterrupt):
-            # 扫描件可能在写入任何文件前要求重试 OCR。只移除本次新建的空目录。
-            with suppress(OSError):
-                os.rmdir(root)
-            raise
-        say(f"  取到 {info['chapters']} 章、{info['chars']:,} 字"
-            f"（{time.time() - t:.0f} 秒）")
-        if info["chars"] < 200:
-            raise SystemExit("这本书几乎没取到字，可能文件损坏或者整本都是图片。")
-        cfg = {"provider": prov["id"]}
-        from . import providers
-        if prov["kind"] == "api":
-            base, env, model, _ = providers.API_PRESETS.get(prov["id"], ("", "", "", ""))
-            cfg.update({"base_url": getattr(args, "base_url", None) or base,
-                        "model": getattr(args, "model", None) or model,
-                        "api_key_env": env})
-        else:
-            cfg["model"] = getattr(args, "model", None)
-        json.dump(cfg, open(os.path.join(root, "bookgate.json"), "w"),
-                  ensure_ascii=False, indent=1)
+        os.makedirs(WORK, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=WORK) as staging:
+            say("\n  正在从书里取文字……")
+            t = time.time()
+            info = extract_book(book, staging, args)
+            say(f"  取到 {info['chapters']} 章、{info['chars']:,} 字"
+                f"（{time.time() - t:.0f} 秒）")
+            if not info["chars"]:
+                raise SystemExit("这本书几乎没取到字，可能文件损坏或者整本都是图片。")
+            cfg = {"provider": prov["id"]}
+            from . import providers
+            if prov["kind"] == "api":
+                base, env, model, _ = providers.API_PRESETS.get(prov["id"], ("", "", "", ""))
+                cfg.update({"base_url": getattr(args, "base_url", None) or base,
+                            "model": getattr(args, "model", None) or model,
+                            "api_key_env": env})
+            else:
+                cfg["model"] = getattr(args, "model", None)
+            (Path(staging) / "bookgate.json").write_text(json.dumps(cfg, indent=1))
 
-        data = translate.build_jobs(root, getattr(args, "max_words", 1800))
-        if _digest(book) != identity["source"]:
-            raise SystemExit("抽取期间原书发生变化，请换一个工作区重试。")
-        manifest.write_text(json.dumps(dict(identity, jobs=_digest(jobs_path))))
+            data = translate.build_jobs(staging, getattr(args, "max_words", 1800))
+            if _digest(book) != identity["source"]:
+                raise SystemExit("抽取期间原书发生变化，请换一个工作区重试。")
+            (Path(staging) / manifest.name).write_text(json.dumps(
+                dict(identity, jobs=_digest(Path(staging) / jobs_path.name))))
+            os.rename(staging, root)
         n = len(data["jobs"])
         say(f"\n  切成 {n} 批（每批约一千八百字，模型一次能稳稳吃完的量）")
         say("  一次不会跑完就结束：中途关掉窗口也没事，重新双击会接着做。")
@@ -334,8 +416,10 @@ def run_pipeline(book: str, title: str, author: str, prov: dict, key: str, args)
         f"被打回 {fail} 批（用时 {time.time() - t:.0f} 秒）")
 
     if stats.get("quota"):
+        say("模型额度已用尽，已停止。恢复后选择同一本书续跑。")
         raise SystemExit(2)
     if fail or ok + stats.get("skip", 0) != len(data["jobs"]):
+        say("仍有批次未通过，请查看上方错误。重选同一本书可补跑。")
         raise SystemExit(1)
 
     left = 0
@@ -388,38 +472,114 @@ def _console_utf8() -> None:
             pass
 
 
-def main(argv=None) -> int:
+def main(argv=None, mode=None) -> int:
     import argparse
-    ap = argparse.ArgumentParser(prog="bookgate wizard", add_help=True,
-                                 description="中文向导：选 AI、拖进一本书、出锅")
-    ap.add_argument("--book")
+    from .engines import QuotaExceeded
+    ap = argparse.ArgumentParser(prog="bookgate " + (mode or "wizard"))
+    ap.add_argument("--book", help="上传电子书（EPUB/PDF/TXT/MD）")
+    ap.add_argument("--yes", action="store_true", help="不提问（脚本用）")
+    if mode == "find":
+        ap.add_argument("query", nargs="?", help="文件名关键词")
+        ap.add_argument("--online", action="store_true", help="同时查询 Open Library 书目")
+    else:
+        model_options(ap, mode)
+    args = ap.parse_args(argv)
+    _console_utf8()
+    try:
+        if mode is None and not args.book and not args.yes:
+            say("bookgate · 1 翻译   2 找书   3 读书笔记与思维导图   0 退出")
+            choice = ask("选择功能 [1]: ", "1")
+            if choice == "0":
+                return 0
+            if choice == "2":
+                mode = "find"
+                args.query, args.online = None, False
+            elif choice == "3":
+                mode = "notes"
+            elif choice != "1":
+                raise SystemExit("请选择菜单中的编号。")
+        if mode == "find":
+            return find_books(args)
+        if mode and getattr(args, "pages", ""):
+            raise SystemExit("全书笔记不能限定页码。")
+        book = os.path.abspath(pick_book(args))
+        if args.yes and not args.provider:
+            raise SystemExit("请用 --provider 指定 AI。")
+        prov = pick_provider(args)
+        key = get_key(prov, args)
+        if mode in ("notes", "mindmap"):
+            return read_book(args, book, prov, key)
+        return translate_book(args, book, prov, key)
+    except QuotaExceeded:
+        say("模型额度已用尽，已停止。")
+        return 2
+    except KeyboardInterrupt:
+        say("已停止。已完成的翻译批次可续跑。")
+        return 130
+    except EOFError:
+        say("没有读到输入，请重新打开向导。")
+        return 1
+    except Exception as e:
+        say(f"出错了：{e}")
+        return 1
+
+
+def model_options(ap, mode):
     ap.add_argument("--title")
-    ap.add_argument("--author", default="")
     ap.add_argument("--provider")
     ap.add_argument("--key")
     ap.add_argument("--model")
     ap.add_argument("--base-url")
-    ap.add_argument("--out")
-    ap.add_argument("--cover")
     ap.add_argument("--ocr", action="store_true")
+    if mode:
+        ap.add_argument("--out", help="新建笔记输出目录")
+        return
+    ap.add_argument("--out", help="译本 EPUB 路径")
+    ap.add_argument("--author", default="")
+    ap.add_argument("--cover")
     ap.add_argument("--pages", default="")
     ap.add_argument("--concurrency", type=int, default=3)
     ap.add_argument("--max-words", type=int, default=1800)
-    ap.add_argument("--yes", action="store_true", help="不提问（脚本用）")
-    args = ap.parse_args(argv)
-    _console_utf8()
 
-    say()
-    say("  ╔══════════════════════════════════════════════════╗")
-    say("  ║   bookgate · 中文书翻译助手                      ║")
-    say("  ║   翻完会自查：段落、数字、否定、引语，错的重译   ║")
-    say("  ╚══════════════════════════════════════════════════╝")
 
-    prov = pick_provider(args)
-    key = get_key(prov, args)
-    book = pick_book(args)
-    if not os.path.isabs(book):
-        book = os.path.abspath(book)
+def read_book(args, book, prov, key):
+    from . import mindmap, reading
+
+    title = args.title or Path(book).stem
+    target = Path(args.out) if args.out else Path(OUT) / (slug(title) + "-笔记")
+    if args.out and target.exists():
+        raise SystemExit("输出目录已存在，请用 --out 指定新目录。")
+    source = _digest(book)
+    with tempfile.TemporaryDirectory() as work:
+        info = extract_book(book, work, args)
+        if not info["chars"] or source != _digest(book):
+            raise SystemExit("未取到正文或原书发生变化，请检查文件后重试。")
+        engine = make_engine(prov, key, work, args)
+        result = reading.understand(work, title, engine, progress=say)
+        result["source_sha256"] = source
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as staging:
+        folder = Path(staging)
+        (folder / "reading.json").write_text(json.dumps(result, ensure_ascii=False, indent=2),
+                                              encoding="utf-8")
+        (folder / "笔记.md").write_text(reading.markdown(result), encoding="utf-8")
+        (folder / "导图.html").write_text(mindmap.render(result), encoding="utf-8")
+        if not args.out:
+            base = target.name
+            version = 1
+            while target.exists():
+                version += 1
+                target = target.with_name(f"{base}-{version}")
+        folder.rename(target)
+    say("读书笔记：", target / "笔记.md")
+    say("全书和每章思维导图：", target / "导图.html")
+    if not args.yes:
+        open_folder(str(target / "导图.html"))
+    return 0
+
+
+def translate_book(args, book, prov, key):
 
     auto = getattr(args, "yes", False) or not sys.stdin.isatty()
     base = os.path.splitext(os.path.basename(book))[0]
@@ -438,17 +598,7 @@ def main(argv=None) -> int:
         say("  作者是谁？留空也行。")
         author = ask("  作者: ", "")
 
-    try:
-        out = run_pipeline(book, title, author, prov, key, args)
-    except KeyboardInterrupt:
-        say("\n\n  你按了停止，活儿留着。下次双击接着做，不会从头再来。")
-        return 130
-    except SystemExit:
-        raise
-    except Exception as e:                  # noqa: BLE001 —— 向导的职责是别让人对着栈发呆
-        say(f"\n  出错了：{e}")
-        say("  想自己看看细节，可以把这个窗口的内容截图发给帮你装的人。")
-        return 1
+    out = run_pipeline(book, title, author, prov, key, args)
 
     say()
     say(f"  文件在：{out}")

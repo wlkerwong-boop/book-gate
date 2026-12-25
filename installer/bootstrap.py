@@ -8,7 +8,7 @@
 做的事：
   1. 在 ~/Bookgate/.venv 建独立环境（不污染系统 python）
   2. 装本包（优先用身边的源码，其次从 GitHub 下载）+ PDF 支持
-  3. 生成两个双击入口：「开始翻译」「自检」
+  3. 生成双击入口：「找书」「开始翻译」「读书笔记」「自检」
   4. 跑一次离线自检，把结果直接告诉人
 
 不联网也能装（如果身边有源码），PDF 支持装不上只警告，不影响 epub/txt。
@@ -111,25 +111,16 @@ def install_package() -> bool:
 
 def write_launchers() -> list[str]:
     made = []
-    # macOS / Linux
-    sh = os.path.join(BG_HOME, "开始翻译.command")
-    with open(sh, "w", encoding="utf-8", newline="\n") as f:
-        f.write('#!/bin/bash\ncd "$(dirname "$0")" || exit 1\n'
-                'export BOOKGATE_HOME="$(cd "$(dirname "$0")" && pwd)"\n'
-                f'"{PYBIN}" -m bookgate wizard "$@"\n'
-                'echo\nread -r -p "按回车关闭这个窗口…" _ || true\n')
-    os.chmod(sh, 0o755)
-    made.append(sh)
-
-    sh2 = os.path.join(BG_HOME, "自检.command")
-    with open(sh2, "w", encoding="utf-8", newline="\n") as f:
-        f.write('#!/bin/bash\ncd "$(dirname "$0")" || exit 1\n'
-                'export BOOKGATE_HOME="$(cd "$(dirname "$0")" && pwd)"\n'
-                f'echo "正在自检（不联网，不要 key）…"\n'
-                f'"{PYBIN}" -m bookgate selftest\n'
-                'echo\nread -r -p "按回车关闭这个窗口…" _ || true\n')
-    os.chmod(sh2, 0o755)
-    made.append(sh2)
+    launchers = {"开始翻译": "wizard", "找书": "find", "读书笔记": "notes", "自检": "selftest"}
+    for name, command in launchers.items():
+        sh = os.path.join(BG_HOME, name + ".command")
+        with open(sh, "w", encoding="utf-8", newline="\n") as f:
+            f.write('#!/bin/bash\ncd "$(dirname "$0")" || exit 1\n'
+                    'export BOOKGATE_HOME="$(cd "$(dirname "$0")" && pwd)"\n'
+                    f'"{PYBIN}" -m bookgate {command} "$@"\n'
+                    'echo\nread -r -p "按回车关闭这个窗口…" _ || true\n')
+        os.chmod(sh, 0o755)
+        made.append(sh)
 
     # Windows（内容全 ASCII，配 CRLF，避免 cmd 把中文按 GBK 读错）
     def bat(name: str, tail: str) -> str:
@@ -144,8 +135,8 @@ def write_launchers() -> list[str]:
             f.write("\n".join(lines) + "\n")
         return p
 
-    made.append(bat("开始翻译.bat", "-m bookgate wizard %*"))
-    made.append(bat("自检.bat", "-m bookgate selftest"))
+    for name, command in launchers.items():
+        made.append(bat(name + ".bat", f"-m bookgate {command} %*"))
     return made
 
 
@@ -190,7 +181,7 @@ def main() -> int:
     say("\n" + "=" * 46)
     say("  装好了" + ("✓" if ok else "（但自检没过，见上）"))
     say("=" * 46)
-    say("\n  以后要翻译：双击「开始翻译」")
+    say("\n  双击「找书」「开始翻译」或「读书笔记」即可上传电子书。")
     say("  想确认还活着：双击「自检」")
     say(f"  做出来的书在：{os.path.join(BG_HOME, '输出')}")
     if IS_WIN:

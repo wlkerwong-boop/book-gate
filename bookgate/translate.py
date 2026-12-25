@@ -74,12 +74,19 @@ def load_jobs(root: str) -> dict:
     return json.load(open(path))
 
 
+def _read_source(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return path.read_text()  # 兼容旧版按系统编码写入的工作区
+
+
 def build_jobs(root: str, max_words: int = 1800) -> dict:
     """按词数切批，绝不切断段落。"""
-    book = json.load(open(os.path.join(root, "book.json")))
+    book = json.loads(_read_source(Path(root) / "book.json"))
     jobs = []
     for ch in book:
-        text = open(os.path.join(root, "src", ch["file"])).read()
+        text = _read_source(Path(root) / "src" / ch["file"])
         paras = gates.paragraphs(text)
         # 只移除抽取器明确添加的标题，旧数据缺少标记时保留首段。
         if ch.get("title_prefix") and paras and paras[0] == ch["title"].strip():

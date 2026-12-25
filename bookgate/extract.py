@@ -227,30 +227,47 @@ def load(path: str) -> list[tuple[str, list[str]]]:
     raise SystemExit("目前只支持 .epub / .pdf")
 
 
+def _chapter_lines(lines):
+    heading = re.compile(r"(?:#{1,3} |第[零〇一二三四五六七八九十百千两\d]+章(?: |$)"
+                         r"|chapter [\divxlcdm]+(?:[ .:]|$))[^\n]{0,120}", re.I)
+    headings = set()
+    fence = ""
+    for i, line in enumerate(lines):
+        if fence:
+            if line.startswith(fence) and not line.strip(fence[0]):
+                fence = ""
+            continue
+        marker = re.match(r"`{3,}|~{3,}", line)
+        if marker:
+            fence = marker.group()
+        elif heading.fullmatch(line):
+            headings.add(i)
+    return headings
+
+
 def from_text(path: str, root: str, chapter_words: int = 8000) -> dict:
     """纯文本/markdown：按空行分段，按 `# 标题` 或字数切章。
 
     为什么给 txt 留一条路：很多人的"书"其实是 txt 或复制出来的 md，
     逼他们先转 epub 毫无道理。
     """
-    raw = clean(open(path, encoding="utf-8", errors="ignore").read()).replace("\r\n", "\n")
+    with open(path, encoding="utf-8-sig") as source:
+        lines = [clean(line) for line in source]
+    # 标题与正文之间不要求空行。已明确分章的书按原章节阅读，长章交给下游切批。
+    headings = _chapter_lines(lines)
+    if headings:
+        chapter_words = 0
     chapters: list[tuple[str, list[str]]] = []
     title, paras, words = "正文", [], 0
-    for blk in re.split(r"\n\s*\n", raw):
-        b = blk.strip()
-        if not b:
-            continue
-        m = re.match(r"^#{1,3}\s+(.+)$", b)
-        if m and len(m.group(1)) < 80:
+    for i, line in enumerate(lines):
+        if i in headings:
             if paras:
                 chapters.append((title, paras))
-            title, paras, words = m.group(1).strip(), [], 0
-            continue
-        args = [x.strip() for x in b.splitlines() if x.strip()]
-        for a in args:
-            paras.append(a)
-            words += len(re.findall(r"[A-Za-z][A-Za-z'\-]+", a)) or len(a)
-        if chapter_words and words >= chapter_words:
+            title, paras, words = re.sub(r"^#{1,3} ", "", line), [], 0
+        elif line:
+            paras.append(line)
+            words += len(re.findall(r"[A-Za-z][A-Za-z'\-]+", line)) or len(line)
+        elif chapter_words and words >= chapter_words:
             chapters.append((title, paras))
             title, paras, words = f"{title}（续）", [], 0
     if paras:
@@ -264,8 +281,10 @@ def write_book(path: str, chapters: list[tuple[str, list[str]]], outdir: str) ->
     index = []
     for i, (title, blocks) in enumerate(chapters):
         fn = f"{i:02d}.txt"
-        open(os.path.join(outdir, fn), "w").write("\n\n".join(blocks))
+        with open(os.path.join(outdir, fn), "w", encoding="utf-8") as output:
+            output.write("\n\n".join(blocks))
         index.append({"i": i, "title": title, "file": fn,
                       "paras": len(blocks), "words": sum(len(re.findall(r"[A-Za-z][A-Za-z'\-]+", b)) for b in blocks)})
-    json.dump(index, open(os.path.join(os.path.dirname(outdir), "book.json"), "w"), ensure_ascii=False, indent=1)
+    with open(os.path.join(os.path.dirname(outdir), "book.json"), "w", encoding="utf-8") as output:
+        json.dump(index, output, ensure_ascii=False, indent=1)
     return {"chapters": len(index), "words": sum(x["words"] for x in index), "paras": sum(x["paras"] for x in index)}

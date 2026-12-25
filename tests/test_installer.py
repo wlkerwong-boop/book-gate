@@ -35,7 +35,11 @@ def test_launchers_bytes_are_correct(tmp_path, monkeypatch):
     monkeypatch.setattr(b, "PYBIN", str(tmp_path / ".venv" / "bin" / "python"))
     made = b.write_launchers()
     names = sorted(os.path.basename(p) for p in made)
-    assert names == sorted(["开始翻译.command", "自检.command", "开始翻译.bat", "自检.bat"])
+    entries = {"找书": "find", "读书笔记": "notes", "开始翻译": "wizard", "自检": "selftest"}
+    assert names == sorted(name + ext for name in entries for ext in [".command", ".bat"])
+    for name, command in entries.items():
+        for ext in (".command", ".bat"):
+            assert f"-m bookgate {command}" in (tmp_path / (name + ext)).read_text()
 
     bat = open(tmp_path / "开始翻译.bat", "rb").read()
     assert b"\r\r" not in bat, "换行被写成 \\r\\r\\n（cmd 会把参数读坏）"

@@ -72,14 +72,14 @@ class CLIEngine(Engine):
             with tempfile.TemporaryDirectory(dir=self.workdir) as tmpdir:
                 tmp = os.path.abspath(os.path.join(tmpdir, "output.txt"))
                 cmd = [t.replace("{workdir}", self.workdir).replace("{tmp}", tmp) for t in tpl]
-                r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=1800)
+                r = subprocess.run(cmd, input=prompt, capture_output=True, encoding="utf-8", timeout=1800)
                 out = r.stdout
                 if os.path.isfile(tmp):
-                    with open(tmp) as f:
+                    with open(tmp, encoding="utf-8") as f:
                         out = f.read()
         else:
             cmd = [t.replace("{prompt}", prompt) for t in tpl]
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+            r = subprocess.run(cmd, capture_output=True, encoding="utf-8", timeout=1800)
             out = r.stdout
         if r.returncode:
             if any(QUOTA_ERROR.search(stream or "") for stream in (out, r.stdout, r.stderr)):

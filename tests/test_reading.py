@@ -167,3 +167,36 @@ def test_wizard_notes_from_shelf(book, monkeypatch, tmp_path):
     assert cli.main(["wizard"]) == 0
     assert cli.main(["wizard"]) == 0
     assert (tmp_path / "输出/Test 书-笔记/导图.html").is_file()
+
+
+def test_mixed_pdf_ocr_keeps_scan_in_reading_order(tmp_path, monkeypatch):
+    fitz = pytest.importorskip("fitz")
+    from bookgate import pdfx
+
+    path = tmp_path / "mixed.pdf"
+    with fitz.open() as doc:
+        for name in ("First", "Scan", "Last"):
+            page = doc.new_page()
+            if name == "Scan":
+                image = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 32, 32), False)
+                image.clear_with(240)
+                page.insert_image(page.rect, pixmap=image)
+            else:
+                page.insert_textbox(fitz.Rect(70, 80, 480, 600), name + " page of text." * 20)
+        doc.set_toc([[1, name, i] for i, name in enumerate(("First", "Scan", "Last"), 1)])
+        doc.save(path)
+
+    ocr = Mock(return_value="Scanned text.")
+    monkeypatch.setattr(pdfx, "_ocr_page", ocr)
+    engine = Reader()
+    monkeypatch.setattr(wizard, "make_engine", Mock(return_value=engine))
+    args = ["notes", "--book", str(path), "--provider", "ollama", "--yes",
+            "--ocr", "--out", str(tmp_path / "result")]
+    assert cli.main(args) == 0
+    assert [text.split()[0] for text in engine.read] == ["First", "Scanned", "Last"]
+    assert [call.args[2] for call in ocr.call_args_list] == [1]
+    ocr.return_value = ""
+    args[-1] = str(tmp_path / "failed")
+    with pytest.raises(SystemExit, match="第 2 页"):
+        cli.main(args)
+    assert not (tmp_path / "failed").exists()

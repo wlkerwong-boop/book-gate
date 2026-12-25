@@ -77,16 +77,21 @@ def cmd_jobs(a):
 
 
 def cmd_translate(a):
-    glossary = dict(x.split("=", 1) for x in (a.term or []))
-    if getattr(a, "glossary_file", None):
-        glossary.update(terms.load(a.glossary_file))
-    eng = _engine(a)
-    print(f"引擎：{eng.name}", flush=True)
-    stats = translate.run(a.root, eng, concurrency=a.concurrency, glossary=glossary,
-                          max_words=a.max_words, style_guard=a.style_guard,
-                          only=set(a.only.split(",")) if a.only else None)
+    try:
+        glossary = dict(x.split("=", 1) for x in (a.term or []))
+        if getattr(a, "glossary_file", None):
+            glossary.update(terms.load(a.glossary_file))
+        eng = _engine(a)
+        print(f"引擎：{eng.name}", flush=True)
+        stats = translate.run(a.root, eng, concurrency=a.concurrency, glossary=glossary,
+                              max_words=a.max_words, style_guard=a.style_guard,
+                              only=set(a.only.split(",")) if a.only else None)
+    except Exception as error:
+        print(engines.error_hint(error), file=sys.stderr)
+        raise SystemExit(1) from None
     print("STATS", stats)
     if stats.get("quota"):
+        print(engines.QUOTA_HINT, file=sys.stderr)
         raise SystemExit(2)
     sys.exit(1 if stats["fail"] else 0)
 

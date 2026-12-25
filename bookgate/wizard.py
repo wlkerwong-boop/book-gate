@@ -177,22 +177,7 @@ def test_engine(eng, prov: dict) -> None:
     """连不通就让朋友当场知道，别等翻了一半才报错。"""
     say(f"\n  正在试一下 {prov['name']} 通不通……")
     t = time.time()
-    try:
-        out = eng.complete("只回复两个字：可用")
-    except Exception as e:                  # noqa: BLE001
-        msg = str(e)
-        say("\n  ✗ 连不上。")
-        if "401" in msg or "Unauthorized" in msg or "invalid" in msg.lower():
-            say("    原因多半是 key 不对或已过期（复制时少了字符）。")
-            say(f"    改法：删掉 {key_path(prov['id'])} 重新跑，粘贴时别带空格。")
-        elif "timeout" in msg.lower() or "timed out" in msg.lower():
-            say("    原因：网络超时。换个网络，或把代理关掉/打开再试。")
-        elif "404" in msg or "model" in msg.lower():
-            say(f"    原因：这个模型名它不认（{getattr(eng, 'model', '')}）。")
-            say("    改法：加参数指定模型，例如 --model deepseek-chat")
-        else:
-            say("    原始信息：" + msg[:300])
-        raise SystemExit(1)
+    eng.complete("只回复两个字：可用")
     say(f"  ✓ 通了（{time.time() - t:.1f} 秒）")
 
 
@@ -356,6 +341,7 @@ def _digest(path):
 
 def run_pipeline(book: str, title: str, author: str, prov: dict, key: str, args) -> str:
     from . import epub, extract, report, translate  # noqa: F401
+    from .engines import QUOTA_HINT
 
     root = os.path.join(WORK, slug(title))
     identity = {"source": _digest(book), "format": Path(book).suffix.lower(),
@@ -416,7 +402,7 @@ def run_pipeline(book: str, title: str, author: str, prov: dict, key: str, args)
         f"被打回 {fail} 批（用时 {time.time() - t:.0f} 秒）")
 
     if stats.get("quota"):
-        say("模型额度已用尽，已停止。恢复后选择同一本书续跑。")
+        say(QUOTA_HINT + "恢复后选择同一本书续跑。")
         raise SystemExit(2)
     if fail or ok + stats.get("skip", 0) != len(data["jobs"]):
         say("仍有批次未通过，请查看上方错误。重选同一本书可补跑。")
@@ -474,7 +460,7 @@ def _console_utf8() -> None:
 
 def main(argv=None, mode=None) -> int:
     import argparse
-    from .engines import QuotaExceeded
+    from .engines import QuotaExceeded, error_hint
     ap = argparse.ArgumentParser(prog="bookgate " + (mode or "wizard"))
     ap.add_argument("--book", help="上传电子书（EPUB/PDF/TXT/MD）")
     ap.add_argument("--yes", action="store_true", help="不提问（脚本用）")
@@ -510,8 +496,8 @@ def main(argv=None, mode=None) -> int:
         if mode in ("notes", "mindmap"):
             return read_book(args, book, prov, key)
         return translate_book(args, book, prov, key)
-    except QuotaExceeded:
-        say("模型额度已用尽，已停止。")
+    except QuotaExceeded as e:
+        say(error_hint(e))
         return 2
     except KeyboardInterrupt:
         say("已停止。已完成的翻译批次可续跑。")
@@ -520,7 +506,7 @@ def main(argv=None, mode=None) -> int:
         say("没有读到输入，请重新打开向导。")
         return 1
     except Exception as e:
-        say(f"出错了：{e}")
+        say(error_hint(e))
         return 1
 
 

@@ -218,6 +218,7 @@ def test_notes_failure_no_partial_outputs(book, tmp_path, monkeypatch):
     ("login", 1, "未登录", "完成登录后重试"),
     ("cli-quota", 2, "额度不足", "检查余额和配额"),
     (402, 2, "额度不足", "检查余额和配额"),
+    ("qwen-quota", 2, "额度不足", "检查余额和配额"),
     (429, 2, "额度不足", "等限流解除后重试"),
     ("refused", 1, "连接被拒绝", "先启动模型服务"),
     ("unexpected", 1, "处理失败", "检查输入文件、输出目录和引擎配置"),
@@ -225,7 +226,7 @@ def test_notes_failure_no_partial_outputs(book, tmp_path, monkeypatch):
 def test_engine_failure_exit_and_hint(command, failure, code, reason, action, book, tmp_path,
                                       monkeypatch, capsys):
     raw = "raw-backend-output"
-    if failure in ("login", "cli-quota"):
+    if failure in ("login", "cli-quota", "mixed"):
         provider = "kimi"
         problem = "Not logged in" if failure == "login" else "insufficient_quota"
         result = subprocess.CompletedProcess([], 1, stdout="", stderr=f"{problem}\n{raw}")
@@ -236,6 +237,9 @@ def test_engine_failure_exit_and_hint(command, failure, code, reason, action, bo
             error = URLError(ConnectionRefusedError(raw))
         elif failure == "unexpected":
             error = RuntimeError(raw)
+        elif failure == "qwen-quota":
+            error = HTTPError("http://127.0.0.1", 403, raw, {},
+                              io.BytesIO(b'{"code":"AllocationQuota.FreeTierOnly"}'))
         else:
             error = HTTPError("http://127.0.0.1", failure, raw, {}, None)
         monkeypatch.setattr("urllib.request.urlopen", Mock(side_effect=error))
@@ -254,6 +258,19 @@ def test_engine_failure_exit_and_hint(command, failure, code, reason, action, bo
     output = captured.out + captured.err
     assert reason in output and action in output
     assert raw not in output and "Traceback" not in output
+
+
+def test_cli_login_error_takes_priority_over_book_text_quota(book, tmp_path, monkeypatch, capsys):
+    root = tmp_path / "batch-work"
+    extract.from_text(book, str(root))
+    translate.build_jobs(str(root))
+    result = subprocess.CompletedProcess([], 1, stdout="原文：余额不足",
+                                         stderr="401 Unauthorized")
+    monkeypatch.setattr(subprocess, "run", Mock(return_value=result))
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["translate", "--root", str(root), "--provider", "kimi"])
+    assert exc.value.code == 1
+    assert "完成登录后重试" in capsys.readouterr().out
 
 
 def test_wizard_notes_from_shelf(book, monkeypatch, tmp_path):

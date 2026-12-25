@@ -126,10 +126,10 @@ class CLIEngine(Engine):
             out = r.stdout
         if r.returncode:
             details = "\n".join(stream for stream in (out, r.stdout, r.stderr) if stream)
-            if QUOTA_ERROR.search(details) or _CLI_QUOTA_ERROR.search(details):
-                raise QuotaExceeded()
             if _CLI_AUTH_ERROR.search(details):
                 raise EngineError(f"{self.kind} 未登录或登录已过期。请在终端打开 {self.kind}，完成登录后重试。")
+            if QUOTA_ERROR.search(details) or _CLI_QUOTA_ERROR.search(details):
+                raise QuotaExceeded()
             if _REFUSED_ERROR.search(details):
                 raise EngineError(_REFUSED_HINT)
             raise EngineError(f"{self.kind} 启动或请求失败。请在终端检查引擎能否运行、是否已登录，再重试。")
@@ -163,6 +163,8 @@ class APIEngine(Engine):
                 data = json.loads(resp.read())
         except urllib.error.HTTPError as error:
             if error.code in (402, 429):
+                raise QuotaExceeded() from error
+            if error.code == 403 and b"AllocationQuota." in error.read(8192):
                 raise QuotaExceeded() from error
             raise
         return _strip_fence(data["choices"][0]["message"]["content"])

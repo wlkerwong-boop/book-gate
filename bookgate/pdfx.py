@@ -296,6 +296,28 @@ def _split_footnotes(lines: list[dict], body: float):
     return keep, notes
 
 
+def _partition_notes(notes, leading, current):
+    """只移动在前章续文中有唯一归属的脚注，歧义标记沿用原页归属。"""
+    previous, remaining = [], []
+    before, after = "\n".join(leading), "\n".join(current)
+    for note in notes:
+        marker = re.match(r"^(?:注\s*)?[\[(]?(\d{1,3}|[*†]+)", note["text"])
+        if not marker:
+            remaining.append(note)
+            continue
+        label = marker.group(1)
+        if label.isdigit():
+            superscript = label.translate(str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹"))
+            pattern = rf"\[{label}\]|\({label}\)|注{label}(?!\d)|(?<![⁰¹²³⁴⁵⁶⁷⁸⁹]){superscript}(?![⁰¹²³⁴⁵⁶⁷⁸⁹])"
+        else:
+            pattern = rf"(?<![*†]){re.escape(label)}(?![*†])"
+        if re.search(pattern, before) and not re.search(pattern, after):
+            previous.append(note)
+        else:
+            remaining.append(note)
+    return previous, remaining
+
+
 def _drop_noise(pages: list[list[dict]]) -> list[list[dict]]:
     """删页眉页脚、页码、目录点线；目录页整页丢。"""
     from collections import Counter
@@ -660,6 +682,9 @@ def extract_pdf(path: str, root: str, ocr: bool = False, ocr_lang: str = "chi_si
                 print(f"请核对第 {lo + pi + 1} 页，OCR 未取到文字，可能是无字插图或识别失败。")
         leading, current = _page_sections(kept, body, offsets.get(pi, (0, 0, "")), extras)
         if leading:
+            if notes:
+                previous, notes = _partition_notes(notes, leading, current)
+                per_page_notes[-1].extend(_paragraphs(previous, body))
             _stitch([per_page_paras[-1], leading], set())
             per_page_paras[-1].extend(leading)
         per_page_paras.append(current)

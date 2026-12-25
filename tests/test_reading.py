@@ -306,6 +306,28 @@ def test_stitch_respects_bookmark_even_on_blank_page():
     assert pages[2] == ["opening from scanned chapter continued on next page."]
 
 
+def test_midpage_notes_follow_citations(tmp_path):
+    fitz = pytest.importorskip("fitz")
+    from bookgate import pdfx
+
+    path = tmp_path / "footnotes.pdf"
+    with fitz.open() as doc:
+        doc.new_page().insert_text((60, 200), "The first chapter follows the original account")
+        page = doc.new_page()
+        page.insert_text((60, 100), "until new material appears [1].")
+        page.insert_text((60, 300), "Second")
+        page.insert_text((60, 350), "A separate source offers a different view [2].")
+        page.insert_text((60, 700), "1 Original source.", fontsize=8)
+        page.insert_text((60, 720), "2 Later source.", fontsize=8)
+        doc.set_toc([[1, "First", 1], [1, "Second", 2, 300]])
+        doc.save(path)
+    pdfx.extract_pdf(str(path), str(tmp_path))
+    first = (tmp_path / "src/00.txt").read_text()
+    second = (tmp_path / "src/01.txt").read_text()
+    assert "Original source" in first and "Later source" not in first
+    assert "Later source" in second and "Original source" not in second
+
+
 def test_bookmark_splits_only_its_column(tmp_path):
     fitz = pytest.importorskip("fitz")
     from bookgate import pdfx

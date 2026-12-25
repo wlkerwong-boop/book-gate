@@ -400,7 +400,7 @@ def _heads_from_size(pages: list[list[dict]], body: float) -> list[tuple[int, st
 
 
 def _chapters(heads: list[tuple[int, str]], npages: int,
-              pages: list[list[dict]]) -> list[tuple[str, int, int]]:
+              paragraphs: list[list[str]]) -> list[tuple[str, int, int]]:
     if not heads:
         heads = [(0, "正文")]
     heads = sorted(heads, key=lambda x: x[0])
@@ -412,11 +412,11 @@ def _chapters(heads: list[tuple[int, str]], npages: int,
         chapters.append((title, start, max(start, end)))
 
     if len(chapters) > 8:                     # 碎章合并（章数多时才做）
+        sizes = [sum(map(len, page)) for page in paragraphs]
         merged: list[list] = []
         for title, s, e in chapters:
-            size = sum(len(ln["text"]) for pi in range(s, e + 1) for ln in pages[pi])
-            prev = sum(len(ln["text"]) for pi in range(merged[-1][1], merged[-1][2] + 1)
-                       for ln in pages[pi]) if merged else 0
+            size = sum(sizes[s:e + 1])
+            prev = sum(sizes[merged[-1][1]:merged[-1][2] + 1]) if merged else 0
             if merged and (size < 1200 or prev < 1200):
                 merged[-1][2] = e
             else:
@@ -614,7 +614,7 @@ def extract_pdf(path: str, root: str, ocr: bool = False, ocr_lang: str = "chi_si
         per_page_paras[i] = _split_huge(paras, pos=False)
 
     heads = _heads_from_toc(doc, len(cleaned), lo) or _heads_from_size(cleaned, body)
-    chapters = _chapters(heads, len(cleaned), cleaned)
+    chapters = _chapters(heads, len(cleaned), per_page_paras)
 
     os.makedirs(os.path.join(root, "src"), exist_ok=True)
     book = []

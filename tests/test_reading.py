@@ -259,3 +259,24 @@ def test_mixed_pdf_ocr_keeps_scan_in_reading_order(tmp_path, monkeypatch, capsys
     assert cli.main(args) == 0
     assert "第 2 页" in capsys.readouterr().out
     assert [text.split()[0] for text in engine.read] == ["First", "Last"]
+
+
+def test_nine_bookmarks_count_ocr_text(tmp_path, monkeypatch):
+    fitz = pytest.importorskip("fitz")
+    from bookgate import pdfx
+
+    path = tmp_path / "nine.pdf"
+    with fitz.open() as doc:
+        for i in range(9):
+            page = doc.new_page()
+            if i == 4:
+                image = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 32, 32), False)
+                image.clear_with(240)
+                page.insert_image(page.rect, pixmap=image)
+            else:
+                page.insert_textbox(fitz.Rect(70, 140, 500, 690), "Native text. " * 120)
+        doc.set_toc([[1, f"Chapter {i}", i] for i in range(1, 10)])
+        doc.save(path)
+    monkeypatch.setattr(pdfx, "_ocr_page", Mock(return_value="Scanned text. " * 120))
+    assert pdfx.extract_pdf(str(path), str(tmp_path), ocr=True)["chapters"] == 9
+    assert (tmp_path / "src/04.txt").read_text().startswith("Chapter 5\n\nScanned")

@@ -591,20 +591,22 @@ def extract_pdf(path: str, root: str, ocr: bool = False, ocr_lang: str = "chi_si
     per_page_paras: list[list[str]] = []
     per_page_notes: list[list[str]] = []
     for pi, lines in enumerate(cleaned):
-        # 混排 PDF 保留文字页版式和书签。只给文字稀少且含图的页补 OCR。
-        if ocr and (not lines or counts[pi] < 40) and doc[lo + pi].get_image_info():
-            raw = _ocr_page(doc[lo + pi], _ocr_dir(root, path), lo + pi, ocr_lang, ocr_dpi)
-            if raw.strip():
-                per_page_paras.append(_ocr_paragraphs(raw) or [raw.strip()])
-                per_page_notes.append([])
-                continue
-            print(f"请核对第 {lo + pi + 1} 页，OCR 未取到文字，可能是无字插图或识别失败。")
         kept, notes = _split_footnotes(lines, body) if footnotes != "inline" else (lines, [])
         tables, kept = _page_tables(kept, body)
         items = [(y0, p) for col in _columns(kept) for p, y0 in _paragraphs(col, body, pos=True)]
         items += [(t["y0"], t["text"]) for t in tables]
         items.sort(key=lambda x: x[0])
-        per_page_paras.append([t for _, t in items])
+        paras = [t for _, t in items]
+        if ocr and doc[lo + pi].get_image_info():
+            page = doc[lo + pi]
+            raw = _ocr_page(page, _ocr_dir(root, path), lo + pi, ocr_lang, ocr_dpi)
+            # PyMuPDF 部分 OCR 先返回原生文字，再附上图中文字。
+            extra = raw.removeprefix(page.get_text("text")).strip()
+            if extra:
+                paras.extend(_ocr_paragraphs(extra) or [extra])
+            elif not raw.strip():
+                print(f"请核对第 {lo + pi + 1} 页，OCR 未取到文字，可能是无字插图或识别失败。")
+        per_page_paras.append(paras)
         per_page_notes.append(_paragraphs(notes, body) if notes else [])
 
     _stitch(per_page_paras)

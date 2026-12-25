@@ -219,7 +219,8 @@ def test_wizard_notes_from_shelf(book, monkeypatch, tmp_path):
     assert (tmp_path / "输出/Test 书-笔记/导图.html").is_file()
 
 
-def test_mixed_pdf_ocr_keeps_scan_in_reading_order(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("caption", ["", "A native caption long enough to hide a scan in the old extractor."])
+def test_mixed_pdf_ocr_keeps_scan_in_reading_order(tmp_path, monkeypatch, capsys, caption):
     fitz = pytest.importorskip("fitz")
     from bookgate import pdfx
 
@@ -231,19 +232,26 @@ def test_mixed_pdf_ocr_keeps_scan_in_reading_order(tmp_path, monkeypatch, capsys
                 image = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 32, 32), False)
                 image.clear_with(240)
                 page.insert_image(page.rect, pixmap=image)
+                if caption:
+                    page.insert_text((70, 160), caption)
             else:
                 page.insert_textbox(fitz.Rect(70, 80, 480, 600), name + " page of text." * 20)
         doc.set_toc([[1, name, i] for i, name in enumerate(("First", "Scan", "Last"), 1)])
         doc.save(path)
 
-    ocr = Mock(return_value="Scanned text.")
+    ocr = Mock(return_value=(caption + "\n" if caption else "") + "Scanned text.")
     monkeypatch.setattr(pdfx, "_ocr_page", ocr)
     engine = Reader()
     monkeypatch.setattr(wizard, "make_engine", Mock(return_value=engine))
     args = ["notes", "--book", str(path), "--provider", "ollama", "--yes",
             "--ocr", "--out", str(tmp_path / "result")]
     assert cli.main(args) == 0
-    assert [text.split()[0] for text in engine.read] == ["First", "Scanned", "Last"]
+    assert len(engine.read) == 3
+    assert engine.read[0].startswith("First") and engine.read[-1].startswith("Last")
+    assert "Scanned text." in engine.read[1]
+    if caption:
+        assert engine.read[1].count(caption) == 1
+        return
     assert [call.args[2] for call in ocr.call_args_list] == [1]
     ocr.return_value = ""
     args[-1] = str(tmp_path / "illustration")

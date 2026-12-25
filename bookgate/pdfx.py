@@ -482,7 +482,7 @@ def _ocr_paragraphs(text: str) -> list[str]:
             cur = ""
     if cur:
         paras.append(cur)
-    return [p for p in paras if len(p) > 15]
+    return paras
 
 
 def _ocr_dir(root, path):

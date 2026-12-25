@@ -261,6 +261,13 @@ def test_mixed_pdf_ocr_keeps_scan_in_reading_order(tmp_path, monkeypatch, capsys
     assert [text.split()[0] for text in engine.read] == ["First", "Last"]
 
 
+def test_short_ocr_paragraph_beside_long_text():
+    from bookgate import pdfx
+
+    assert pdfx._ocr_paragraphs("关键结论。\n\nA much longer paragraph.") == [
+        "关键结论。", "A much longer paragraph."]
+
+
 def test_stitch_respects_bookmark_even_on_blank_page():
     from bookgate import pdfx
 

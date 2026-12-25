@@ -448,18 +448,33 @@ def _parse_range(spec: str, total: int) -> tuple[int, int]:
     return lo - 1, min(total - 1, hi - 1)
 
 
+def _ocr_textpage(page, lang, dpi):
+    try:
+        return page.get_textpage_ocr(language=lang, dpi=dpi, full=False, flags=0)
+    except Exception as e:
+        raise SystemExit(
+            f"OCR 失败：{e}\n需要 tesseract（brew install tesseract tesseract-lang），"
+            f"并确认装了 {lang} 语言包。")
+
+
+def _image_paragraphs(page, lang, dpi):
+    """用相同的文字提取选项排除原生块，保留图中文字的纵坐标。"""
+    native = {block[:5] for block in page.get_textpage(flags=0).extractBLOCKS()}
+    combined = _ocr_textpage(page, lang, dpi)
+    items = []
+    for block in combined.extractBLOCKS():
+        if block[6] == 0 and block[:5] not in native:
+            items.extend((block[1], text) for text in _ocr_paragraphs(block[4]))
+    return items
+
+
 def _ocr_page(page, cache_dir: str, idx: int, lang: str, dpi: int) -> str:
     """渲染成图再 OCR，结果落盘缓存——411 页的书 OCR 要十几分钟，必须能断点续。"""
     cache = os.path.join(cache_dir, f"{idx:04d}.txt")
     if os.path.exists(cache):
         return open(cache, encoding="utf-8").read()
-    try:
-        tp = page.get_textpage_ocr(language=lang, dpi=dpi, full=False)
-        text = page.get_text("text", textpage=tp)
-    except Exception as e:                    # noqa: BLE001
-        raise SystemExit(
-            f"OCR 失败：{e}\n需要 tesseract（brew install tesseract tesseract-lang），"
-            f"并确认装了 {lang} 语言包。")
+    tp = _ocr_textpage(page, lang, dpi)
+    text = page.get_text("text", textpage=tp)
     os.makedirs(cache_dir, exist_ok=True)
     open(cache, "w", encoding="utf-8").write(text)
     return text
@@ -597,18 +612,12 @@ def extract_pdf(path: str, root: str, ocr: bool = False, ocr_lang: str = "chi_si
         tables, kept = _page_tables(kept, body)
         items = [(y0, p) for col in _columns(kept) for p, y0 in _paragraphs(col, body, pos=True)]
         items += [(t["y0"], t["text"]) for t in tables]
-        items.sort(key=lambda x: x[0])
-        paras = [t for _, t in items]
         if ocr and doc[lo + pi].get_image_info():
-            page = doc[lo + pi]
-            raw = _ocr_page(page, _ocr_dir(root, path), lo + pi, ocr_lang, ocr_dpi)
-            # PyMuPDF 部分 OCR 先返回原生文字，再附上图中文字。
-            extra = raw.removeprefix(page.get_text("text")).strip()
-            if extra:
-                paras.extend(_ocr_paragraphs(extra) or [extra])
-            elif not raw.strip():
+            items.extend(_image_paragraphs(doc[lo + pi], ocr_lang, ocr_dpi))
+            if not items:
                 print(f"请核对第 {lo + pi + 1} 页，OCR 未取到文字，可能是无字插图或识别失败。")
-        per_page_paras.append(paras)
+        items.sort(key=lambda x: x[0])
+        per_page_paras.append([t for _, t in items])
         per_page_notes.append(_paragraphs(notes, body) if notes else [])
 
     heads = _heads_from_toc(doc, len(cleaned), lo) or _heads_from_size(cleaned, body)

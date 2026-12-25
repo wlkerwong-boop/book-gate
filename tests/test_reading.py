@@ -239,8 +239,15 @@ def test_mixed_pdf_ocr_keeps_scan_in_reading_order(tmp_path, monkeypatch, capsys
         doc.set_toc([[1, name, i] for i, name in enumerate(("First", "Scan", "Last"), 1)])
         doc.save(path)
 
-    ocr = Mock(return_value=(caption + "\n" if caption else "") + "Scanned text.")
-    monkeypatch.setattr(pdfx, "_ocr_page", ocr)
+    def with_image_text(page, lang, dpi):
+        native = page.get_textpage(flags=0).extractBLOCKS()
+        scan = (10, 90, 300, 115, "Scanned text.", 1, 0)
+        result = Mock()
+        result.extractBLOCKS.return_value = native + [scan]
+        return result
+
+    ocr = Mock(side_effect=with_image_text)
+    monkeypatch.setattr(pdfx, "_ocr_textpage", ocr)
     engine = Reader()
     monkeypatch.setattr(wizard, "make_engine", Mock(return_value=engine))
     args = ["notes", "--book", str(path), "--provider", "ollama", "--yes",
@@ -251,9 +258,11 @@ def test_mixed_pdf_ocr_keeps_scan_in_reading_order(tmp_path, monkeypatch, capsys
     assert "Scanned text." in engine.read[1]
     if caption:
         assert engine.read[1].count(caption) == 1
+        assert engine.read[1].startswith("Scanned text.")
         return
-    assert [call.args[2] for call in ocr.call_args_list] == [1]
-    ocr.return_value = ""
+    assert ocr.call_count == 1
+    ocr.side_effect = None
+    ocr.return_value.extractBLOCKS.return_value = []
     args[-1] = str(tmp_path / "illustration")
     engine.read.clear()
     assert cli.main(args) == 0
@@ -293,6 +302,6 @@ def test_nine_bookmarks_count_ocr_text(tmp_path, monkeypatch):
                 page.insert_textbox(fitz.Rect(70, 140, 500, 690), "Native text. " * 120)
         doc.set_toc([[1, f"Chapter {i}", i] for i in range(1, 10)])
         doc.save(path)
-    monkeypatch.setattr(pdfx, "_ocr_page", Mock(return_value="Scanned text. " * 120))
+    monkeypatch.setattr(pdfx, "_image_paragraphs", Mock(return_value=[(80, "Scanned text. " * 120)]))
     assert pdfx.extract_pdf(str(path), str(tmp_path), ocr=True)["chapters"] == 9
     assert (tmp_path / "src/04.txt").read_text().startswith("Chapter 5\n\nScanned")

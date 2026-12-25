@@ -389,10 +389,10 @@ def _heads_from_toc(doc, npages: int, lo: int = 0):
             out.append((pi - lo, t[1].strip()))
             target = t[3].get("to")
             if pi == lo:
-                offsets.setdefault(0, (0, t[1].strip()))
+                offsets.setdefault(0, (0, 0, t[1].strip()))
             elif hasattr(target, "y"):
                 point = target * doc[pi].derotation_matrix
-                offsets.setdefault(pi - lo, (point.y, t[1].strip()))
+                offsets.setdefault(pi - lo, (point.x, point.y, t[1].strip()))
     return out, offsets
 
 
@@ -471,7 +471,7 @@ def _image_paragraphs(page, lang, dpi):
     items = []
     for block in combined.extractBLOCKS():
         if block[6] == 0 and block[:5] not in native:
-            items.extend((block[1], text) for text in _ocr_paragraphs(block[4]))
+            items.extend((block[0], block[1], text) for text in _ocr_paragraphs(block[4]))
     return items
 
 
@@ -585,6 +585,39 @@ def _extract_pdftotext(path: str, root: str) -> dict:
 
 # ---------------------------------------------------------------- 主流程
 
+def _page_sections(lines, body, offset, extras):
+    """先分栏，再在书签所在栏内拆段。返回前章续文与本章正文。"""
+    columns = _columns(lines)
+    x, y, title = offset
+    divider = lines[0]["w"] / 2 - 8 if len(columns) == 2 else float("inf")
+    target = int(x >= divider)
+    items = []
+    for index, column in enumerate(columns):
+        if index != target:
+            groups = [column]
+        else:
+            before = [ln for ln in column if ln["y1"] < y]
+            after = [ln for ln in column if ln["y1"] >= y]
+            if after:
+                y = min(y, after[0]["y0"])
+                if after[0]["text"].strip() == title:
+                    items.append(((index, after[0]["y0"]), title))
+                    after = after[1:]
+            groups = [before, after]
+        for group in groups:
+            for text, top in _paragraphs(group, body, pos=True):
+                items.append(((index, top), text))
+    items.extend(((int(left >= divider), top), text) for left, top, text in extras)
+    items.sort(key=lambda item: item[0])
+    leading, current = [], []
+    for position, text in items:
+        if y > 0 and position < (target, y):
+            leading.append(text)
+        else:
+            current.append(text)
+    return leading, current
+
+
 def extract_pdf(path: str, root: str, ocr: bool = False, ocr_lang: str = "chi_sim+eng",
                 ocr_dpi: int = 220, pages: str = "", footnotes: str = "end") -> dict:
     fitz = _need_fitz()
@@ -620,30 +653,16 @@ def extract_pdf(path: str, root: str, ocr: bool = False, ocr_lang: str = "chi_si
     for pi, lines in enumerate(cleaned):
         kept, notes = _split_footnotes(lines, body) if footnotes != "inline" else (lines, [])
         tables, kept = _page_tables(kept, body)
-        # 页中书签上方仍属前章。先拆行，避免标题与前章末句被并为一段。
-        boundary, title = offsets.get(pi, (0, ""))
-        before = [ln for ln in kept if ln["y1"] < boundary]
-        after = [ln for ln in kept if ln["y1"] >= boundary]
-        cut = min([boundary] + [ln["y0"] for ln in after])
-        items = []
-        if after and title and after[0]["text"].strip() == title:
-            items.append((after[0]["y0"], title))
-            after = after[1:]
-        items.extend((y0, p) for group in (before, after) if group for col in _columns(group)
-                     for p, y0 in _paragraphs(col, body, pos=True))
-        items += [(t["y0"], t["text"]) for t in tables]
+        extras = [(0, t["y0"], t["text"]) for t in tables]
         if ocr and doc[lo + pi].get_image_info():
-            items.extend(_image_paragraphs(doc[lo + pi], ocr_lang, ocr_dpi))
-            if not items:
+            extras.extend(_image_paragraphs(doc[lo + pi], ocr_lang, ocr_dpi))
+            if not extras and not kept:
                 print(f"请核对第 {lo + pi + 1} 页，OCR 未取到文字，可能是无字插图或识别失败。")
-        items.sort(key=lambda x: x[0])
-        if boundary:
-            leading = [text for y, text in items if y < cut]
-            if leading:
-                _stitch([per_page_paras[-1], leading], set())
-                per_page_paras[-1].extend(leading)
-                items = [(y, text) for y, text in items if y >= cut]
-        per_page_paras.append([t for _, t in items])
+        leading, current = _page_sections(kept, body, offsets.get(pi, (0, 0, "")), extras)
+        if leading:
+            _stitch([per_page_paras[-1], leading], set())
+            per_page_paras[-1].extend(leading)
+        per_page_paras.append(current)
         per_page_notes.append(_paragraphs(notes, body) if notes else [])
 
     _stitch(per_page_paras, {pi for pi, _ in heads})

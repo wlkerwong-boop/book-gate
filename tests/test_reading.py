@@ -306,6 +306,28 @@ def test_stitch_respects_bookmark_even_on_blank_page():
     assert pages[2] == ["opening from scanned chapter continued on next page."]
 
 
+def test_bookmark_splits_only_its_column(tmp_path):
+    fitz = pytest.importorskip("fitz")
+    from bookgate import pdfx
+
+    path = tmp_path / "columns.pdf"
+    with fitz.open() as doc:
+        doc.new_page().insert_text((60, 200), "The first chapter starts here.")
+        page = doc.new_page()
+        page.insert_text((60, 100), "First chapter ends here.")
+        page.insert_text((60, 300), "Second")
+        page.insert_text((60, 360), "Left paragraph.")
+        for i in range(3):
+            page.insert_text((330, 100 + i * 20), f"Right continuation {i}.")
+        doc.set_toc([[1, "First", 1], [1, "Second", 2, 300]])
+        doc.save(path)
+    pdfx.extract_pdf(str(path), str(tmp_path))
+    first = (tmp_path / "src/00.txt").read_text()
+    second = (tmp_path / "src/01.txt").read_text()
+    assert "ends here" in first and "Right" not in first
+    assert second.index("Left") < second.index("Right") and second.count("Right") == 3
+
+
 def test_merged_sections_keep_printed_headings(tmp_path):
     fitz = pytest.importorskip("fitz")
     from bookgate import pdfx
@@ -339,6 +361,6 @@ def test_nine_bookmarks_count_ocr_text(tmp_path, monkeypatch):
                 page.insert_textbox(fitz.Rect(70, 140, 500, 690), "Native text. " * 120)
         doc.set_toc([[1, f"Chapter {i}", i] for i in range(1, 10)])
         doc.save(path)
-    monkeypatch.setattr(pdfx, "_image_paragraphs", Mock(return_value=[(80, "Scanned text. " * 120)]))
+    monkeypatch.setattr(pdfx, "_image_paragraphs", Mock(return_value=[(60, 80, "Scanned text. " * 120)]))
     assert pdfx.extract_pdf(str(path), str(tmp_path), ocr=True)["chapters"] == 9
     assert (tmp_path / "src/04.txt").read_text().startswith("Chapter 5\n\nScanned")

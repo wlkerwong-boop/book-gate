@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import gates
-from .engines import QUOTA_ERROR, QuotaExceeded
+from .engines import QUOTA_ERROR, QUOTA_HINT, QuotaExceeded, error_hint
 
 
 DEFAULT_RULES = """你是给中文出版社做非虚构翻译的中译者。
@@ -162,10 +162,10 @@ def run_batches(jobs, concurrency, work, stats, verbose=True):
             result = work(job)
         except QuotaExceeded:
             if "quota" not in stats:
-                return BatchResult("fail", "额度不足")
+                return BatchResult("fail", QUOTA_HINT)
             result = BatchResult("quota")
         except (Exception, SystemExit) as exc:
-            return BatchResult("fail", type(exc).__name__)
+            return BatchResult("fail", error_hint(exc))
         if result.status == "quota":
             stopped.set()
         return result

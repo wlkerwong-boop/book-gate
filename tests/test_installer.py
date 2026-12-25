@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import subprocess
 import sys
+
+import pytest
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
@@ -40,6 +43,9 @@ def test_launchers_bytes_are_correct(tmp_path, monkeypatch):
     for name, command in entries.items():
         for ext in (".command", ".bat"):
             assert f"-m bookgate {command}" in (tmp_path / (name + ext)).read_text()
+        assert (tmp_path / (name + ".bat")).read_bytes().splitlines()[-4:] == [
+            b'set "bookgate_exit=%errorlevel%"', b"echo.", b"pause", b"exit /b %bookgate_exit%",
+        ]
 
     bat = open(tmp_path / "开始翻译.bat", "rb").read()
     assert b"\r\r" not in bat, "换行被写成 \\r\\r\\n（cmd 会把参数读坏）"
@@ -48,6 +54,22 @@ def test_launchers_bytes_are_correct(tmp_path, monkeypatch):
     if os.name != "nt":
         sh = tmp_path / "开始翻译.command"
         assert os.access(sh, os.X_OK), "Mac 上不可执行就双击没反应"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="需要 Bash 执行 .command 启动脚本")
+@pytest.mark.parametrize("name", ["开始翻译", "读书笔记"])
+@pytest.mark.parametrize("code", [0, 1, 2])
+def test_launcher_returns_bookgate_exit_code(name, code, tmp_path, monkeypatch):
+    b = _load_bootstrap()
+    monkeypatch.setattr(b, "BG_HOME", str(tmp_path))
+    fake_python = tmp_path / "fake-python"
+    fake_python.write_text(f"#!/bin/sh\nexit {code}\n")
+    fake_python.chmod(0o755)
+    monkeypatch.setattr(b, "PYBIN", str(fake_python))
+    b.write_launchers()
+    result = subprocess.run([tmp_path / (name + ".command")], input="\n",
+                            text=True, capture_output=True)
+    assert result.returncode == code
 
 
 def test_find_source_points_at_repo():

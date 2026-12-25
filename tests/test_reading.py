@@ -219,7 +219,7 @@ def test_wizard_notes_from_shelf(book, monkeypatch, tmp_path):
     assert (tmp_path / "输出/Test 书-笔记/导图.html").is_file()
 
 
-def test_mixed_pdf_ocr_keeps_scan_in_reading_order(tmp_path, monkeypatch):
+def test_mixed_pdf_ocr_keeps_scan_in_reading_order(tmp_path, monkeypatch, capsys):
     fitz = pytest.importorskip("fitz")
     from bookgate import pdfx
 
@@ -246,7 +246,8 @@ def test_mixed_pdf_ocr_keeps_scan_in_reading_order(tmp_path, monkeypatch):
     assert [text.split()[0] for text in engine.read] == ["First", "Scanned", "Last"]
     assert [call.args[2] for call in ocr.call_args_list] == [1]
     ocr.return_value = ""
-    args[-1] = str(tmp_path / "failed")
-    with pytest.raises(SystemExit, match="第 2 页"):
-        cli.main(args)
-    assert not (tmp_path / "failed").exists()
+    args[-1] = str(tmp_path / "illustration")
+    engine.read.clear()
+    assert cli.main(args) == 0
+    assert "第 2 页" in capsys.readouterr().out
+    assert [text.split()[0] for text in engine.read] == ["First", "Last"]

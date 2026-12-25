@@ -389,7 +389,8 @@ def _heads_from_toc(doc, npages: int, lo: int = 0):
             out.append((pi - lo, t[1].strip()))
             target = t[3].get("to")
             if pi > lo and hasattr(target, "y"):
-                offsets.setdefault(pi - lo, (target.y, t[1].strip()))
+                point = target * doc[pi].derotation_matrix
+                offsets.setdefault(pi - lo, (point.y, t[1].strip()))
     return out, offsets
 
 

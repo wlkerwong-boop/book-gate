@@ -277,7 +277,8 @@ def test_short_ocr_paragraph_beside_long_text():
         "关键结论。", "A much longer paragraph."]
 
 
-def test_midpage_bookmark_keeps_continuation_in_previous_chapter(tmp_path):
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_midpage_bookmark_keeps_continuation_in_previous_chapter(tmp_path, rotation):
     fitz = pytest.importorskip("fitz")
     from bookgate import pdfx
 
@@ -288,6 +289,7 @@ def test_midpage_bookmark_keeps_continuation_in_previous_chapter(tmp_path):
         page.insert_text((60, 100), "until the river came into view.")
         page.insert_text((60, 300), "Second")
         page.insert_text((60, 400), "another chapter begins here with new material.")
+        page.set_rotation(rotation)
         doc.set_toc([[1, "First", 1], [1, "Second", 2, 300]])
         doc.save(path)
     pdfx.extract_pdf(str(path), str(tmp_path))

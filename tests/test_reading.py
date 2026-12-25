@@ -343,6 +343,7 @@ def test_right_column_table_after_bookmark(tmp_path):
         for row, cells in enumerate([("Group", "Total", "Mean"), ("Blue", "12", "6")]):
             for col, cell in enumerate(cells):
                 page.insert_text((330 + col * 70, 270 + row * 15), cell)
+        doc.new_page().insert_text((60, 150), "the following paragraph discusses the results.")
         target = {"kind": fitz.LINK_GOTO, "page": 1, "to": fitz.Point(330, 200)}
         doc.set_toc([[1, "First", 1], [1, "Second", 2, target]])
         doc.save(path)
@@ -351,7 +352,7 @@ def test_right_column_table_after_bookmark(tmp_path):
     second = (tmp_path / "src/01.txt").read_text()
     assert "Previous chapter" in first and "Group" not in first
     assert second.index("following table") < second.index("Group | Total | Mean")
-    assert "Blue | 12 | 6" in second
+    assert "Blue | 12 | 6\n\nthe following paragraph" in second
 
 
 def test_bookmark_splits_only_its_column(tmp_path):

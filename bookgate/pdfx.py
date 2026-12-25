@@ -387,6 +387,10 @@ def _stitch(per_page_paras: list[list[str]], starts: set[int]) -> None:
             continue
         if prev is not None and prev:
             last, first = prev[-1], paras[0]
+            # 正文行已并为段落，表格保留行间换行。表格两端都不能拼接正文。
+            if "\n" in last or "\n" in first:
+                prev = paras
+                continue
             if re.fullmatch(r"\d{1,2}", last.strip()) and 2 < len(first) < 90:
                 prev[-1] = f"{last.strip()} {first.strip()}"        # "2" + "Related Work"
                 paras.pop(0)

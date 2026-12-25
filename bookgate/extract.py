@@ -227,6 +227,24 @@ def load(path: str) -> list[tuple[str, list[str]]]:
     raise SystemExit("目前只支持 .epub / .pdf")
 
 
+def _chapter_lines(lines):
+    heading = re.compile(r"(?:#{1,3} |第[零〇一二三四五六七八九十百千两\d]+章(?: |$)"
+                         r"|chapter [\divxlcdm]+(?:[ .:]|$))[^\n]{0,120}", re.I)
+    headings = set()
+    fence = ""
+    for i, line in enumerate(lines):
+        if fence:
+            if line.startswith(fence) and not line.strip(fence[0]):
+                fence = ""
+            continue
+        marker = re.match(r"`{3,}|~{3,}", line)
+        if marker:
+            fence = marker.group()
+        elif heading.fullmatch(line):
+            headings.add(i)
+    return headings
+
+
 def from_text(path: str, root: str, chapter_words: int = 8000) -> dict:
     """纯文本/markdown：按空行分段，按 `# 标题` 或字数切章。
 
@@ -234,29 +252,22 @@ def from_text(path: str, root: str, chapter_words: int = 8000) -> dict:
     逼他们先转 epub 毫无道理。
     """
     with open(path, encoding="utf-8-sig") as source:
-        raw = clean(source.read())
+        lines = [clean(line) for line in source]
     # 标题与正文之间不要求空行。已明确分章的书按原章节阅读，长章交给下游切批。
-    heading = re.compile(r"^(?:#{1,3} |第[零〇一二三四五六七八九十百千两\d]+章(?: |$)"
-                         r"|chapter [\divxlcdm]+(?:[ .:]|$))[^\n]{0,120}$", re.M | re.I)
-    if heading.search(raw):
+    headings = _chapter_lines(lines)
+    if headings:
         chapter_words = 0
-        raw = heading.sub(r"\n\n\g<0>\n\n", raw)
     chapters: list[tuple[str, list[str]]] = []
     title, paras, words = "正文", [], 0
-    for blk in re.split(r"\n\s*\n", raw):
-        b = blk.strip()
-        if not b:
-            continue
-        if heading.fullmatch(b):
+    for i, line in enumerate(lines):
+        if i in headings:
             if paras:
                 chapters.append((title, paras))
-            title, paras, words = re.sub(r"^#{1,3} ", "", b), [], 0
-            continue
-        args = [x.strip() for x in b.splitlines() if x.strip()]
-        for a in args:
-            paras.append(a)
-            words += len(re.findall(r"[A-Za-z][A-Za-z'\-]+", a)) or len(a)
-        if chapter_words and words >= chapter_words:
+            title, paras, words = re.sub(r"^#{1,3} ", "", line), [], 0
+        elif line:
+            paras.append(line)
+            words += len(re.findall(r"[A-Za-z][A-Za-z'\-]+", line)) or len(line)
+        elif chapter_words and words >= chapter_words:
             chapters.append((title, paras))
             title, paras, words = f"{title}（续）", [], 0
     if paras:

@@ -117,6 +117,18 @@ def test_long_named_chapter_preserved(tmp_path):
     assert [ch["title"] for ch in data["chapters"]] == ["第一章 起点", "第二章 终点"]
 
 
+@pytest.mark.parametrize("fence", ["````", "~~~"])
+def test_code_comments_remain_in_chapter(tmp_path, fence):
+    path = tmp_path / "code.md"
+    path.write_text(f"# 教程\n开场\n{fence}python\n\n# 注释\n\n```\n"
+                    f"## 示例\n{fence}  \n# 结尾\n结束。", encoding="utf-8")
+    extract.from_text(str(path), str(tmp_path))
+    engine = Reader()
+    data = reading.understand(tmp_path, "书", engine)
+    assert [ch["title"] for ch in data["chapters"]] == ["教程", "结尾"]
+    assert "# 注释" in engine.read[0] and "## 示例" in engine.read[0]
+
+
 def test_hierarchical_reduction_keeps_tail():
     items = ["文" * 450 + str(i) for i in range(145)]
     groups = reading._reduce(Reader(), items)

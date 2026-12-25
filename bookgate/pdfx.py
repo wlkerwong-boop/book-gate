@@ -351,14 +351,16 @@ def _is_edge(ln: dict) -> bool:
 END_OK = re.compile(r"[。！？…”』」.!?;:;\"'）)]\s*$")
 
 
-def _stitch(per_page_paras: list[list[str]]) -> None:
+def _stitch(per_page_paras: list[list[str]], starts: set[int]) -> None:
     """页边界会把一句话切成两段：上一页末段没句末标点、下一页首段接着写，就接回去。
 
     实测一本中文书 47% 的段落不以句号结尾，一半是这种页断裂缝——不缝，
     译出来每页开头都是半句话。
     """
     prev = None
-    for paras in per_page_paras:
+    for pi, paras in enumerate(per_page_paras):
+        if pi in starts:
+            prev = None
         if not paras:
             continue
         if prev is not None and prev:
@@ -609,11 +611,11 @@ def extract_pdf(path: str, root: str, ocr: bool = False, ocr_lang: str = "chi_si
         per_page_paras.append(paras)
         per_page_notes.append(_paragraphs(notes, body) if notes else [])
 
-    _stitch(per_page_paras)
+    heads = _heads_from_toc(doc, len(cleaned), lo) or _heads_from_size(cleaned, body)
+    _stitch(per_page_paras, {pi for pi, _ in heads})
     for i, paras in enumerate(per_page_paras):      # 缝合后可能又冒出巨段
         per_page_paras[i] = _split_huge(paras, pos=False)
 
-    heads = _heads_from_toc(doc, len(cleaned), lo) or _heads_from_size(cleaned, body)
     chapters = _chapters(heads, len(cleaned), per_page_paras)
 
     os.makedirs(os.path.join(root, "src"), exist_ok=True)

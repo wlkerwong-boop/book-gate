@@ -261,6 +261,15 @@ def test_mixed_pdf_ocr_keeps_scan_in_reading_order(tmp_path, monkeypatch, capsys
     assert [text.split()[0] for text in engine.read] == ["First", "Last"]
 
 
+def test_stitch_respects_bookmark_even_on_blank_page():
+    from bookgate import pdfx
+
+    pages = [["unfinished ending"], [], ["opening from scanned chapter"], ["continued on next page."]]
+    pdfx._stitch(pages, {0, 1})
+    assert pages[0] == ["unfinished ending"]
+    assert pages[2] == ["opening from scanned chapter continued on next page."]
+
+
 def test_nine_bookmarks_count_ocr_text(tmp_path, monkeypatch):
     fitz = pytest.importorskip("fitz")
     from bookgate import pdfx

@@ -10,6 +10,7 @@ from __future__ import annotations
 import html
 import json
 import os
+import posixpath
 import re
 import uuid
 import zipfile
@@ -215,7 +216,7 @@ def qa(path: str) -> dict:
         if not href:
             problems.append(f"spine 指向不存在的 id: {sid}")
             continue
-        target = os.path.normpath(os.path.join(os.path.dirname(opf), href))
+        target = posixpath.normpath(posixpath.join(posixpath.dirname(opf), href))
         if target not in names:
             problems.append(f"缺文件 {href}")
     nav_count = ncx_count = 0

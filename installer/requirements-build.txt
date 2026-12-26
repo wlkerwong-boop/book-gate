@@ -1,0 +1,12 @@
+setuptools==80.9.0
+packaging==25.0
+altgraph==0.17.5
+pyinstaller==6.16.0
+pyinstaller-hooks-contrib==2025.9
+macholib==1.16.3 ; sys_platform == "darwin"
+pefile==2023.2.7 ; sys_platform == "win32"
+pywin32-ctypes==0.2.3 ; sys_platform == "win32"
+tomli==2.2.1
+certifi==2026.2.25
+PyMuPDF==1.26.5
+Pillow==12.1.1

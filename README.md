@@ -10,30 +10,15 @@
 
 ## 不懂命令行？双击就行
 
-1. 拿到 `bookgate-朋友版.zip`，解压
-2. 双击 **安装（Mac）.command**（Mac；第一次被系统拦就右键→打开）或 **安装（Windows）.bat**
-3. 双击 **找书**、**开始翻译** 或 **读书笔记**。三个入口都能直接上传电子书，拖入文件或粘贴路径即可。翻译和笔记在选书后选择 AI，也可以用已装好模型的 Ollama。
+**Windows x64 真机未验，macOS（Apple Silicon / Intel）真机未验。** Windows 包未签名，Mac 包没有 Developer ID 签名、未公证，SmartScreen 或 Gatekeeper 可能拦截。
 
-`~/Bookgate` 下分别有 `书架`（找书时导入的副本）、`工作区`（翻译中间文件）、`输出`（成书、笔记与导图）、`密钥`（本机保存的 key）。
-装完会自动跑一次**离线自检**（`bookgate selftest`：内置假模型走一遍切批 → 闸门 → 出书，不联网不要 key），
-看到"全部通过"才算装好；以后想确认环境没坏，双击「自检」即可。
+1. 在 [Releases](https://github.com/wlkerwong-boop/book-gate/releases) 找到带平台 ZIP 的正式版。Windows 选 `windows-x86_64`，Mac M 系列选 `macos-arm64`，Intel 选 `macos-x86_64`。首次发布前可使用通过自检的 CI 构建产物，先解开外层压缩包。
+2. 完整解压平台 ZIP，双击 **安装.bat**（Windows）或 **安装.command**（Mac）。包内已带 Python、PDF 和封面依赖，安装与自检可断网运行。
+3. 打开用户主目录的 **Bookgate**，双击 **找书**、**开始翻译** 或 **读书笔记**。拖入电子书或粘贴路径，翻译和笔记需选择 AI，也可以使用本机已配置的 Ollama。扫描件 OCR 另需 Tesseract 和语言包。
 
-两个平台共用同一份安装逻辑（`installer/bootstrap.py`），双击入口只负责"找到 python 把它跑起来"：
-`.command` 是 bash、`.bat` 是纯 ASCII + CRLF（cmd 按 OEM 代码页读 .bat 的字节，混进 UTF-8 中文会搅乱解析），
-中文提示全部由 Python 输出，先 `chcp 65001` 再说话。
+书架、工作区、输出和密钥仍在 `~/Bookgate` 下。双击「自检」可离线检查安装和模拟出书。三个业务入口每 24 小时最多自动检查一次更新，发现新版时询问，输入 y 才下载，校验通过后下次启动生效。也可双击「检查更新」。
 
-向导会自己把该说的说清楚：key 填错告诉你改哪、网络不通让你换网、扫面版 PDF 让你先装 OCR、
-翻译中途关掉窗口下次接着做。**它不会把报错栈甩给不懂代码的人。**
-
-自己打包发给朋友：
-
-```bash
-bash installer/build_package.sh     # → dist/bookgate-朋友版-YYYYMMDD.zip（约 100 KB）
-```
-
-> 实测：包在「中文+空格」的路径下解压 → 安装 → 自检 → 出书 全程通过（macOS）。
-> Windows：`.bat` 只做"找 Python → 跑 bootstrap.py"这两件事，其余逻辑与 macOS 同一份代码；
-> 但**还没有在真 Windows 机器上跑过**——这点不粉饰。
+[构建命令、更新清单、回退与验证范围](docs/distribution.md)。原有 `bash installer/build_package.sh` 仍生成需预装 Python、联网安装依赖的源码朋友版。
 
 ---
 

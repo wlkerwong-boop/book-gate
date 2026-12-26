@@ -138,9 +138,8 @@ def activate(source, version, initial=False):
 
 
 def download(url, output, limit, timeout):
-    import certifi
 
-    context = ssl.create_default_context(cafile=certifi.where())
+    context = ssl.create_default_context()
     with urllib.request.urlopen(url, timeout=timeout, context=context) as response:
         if not response.geturl().startswith("https://"):
             raise ValueError("更新源需要 HTTPS")

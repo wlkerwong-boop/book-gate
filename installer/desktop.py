@@ -60,8 +60,8 @@ def launcher(label, command):
         prefix = "" if installing else 'set /p "release="<".desktop\\current"\n'
         path = APP if installing else f".desktop\\%release%\\{APP}"
         script = ('@echo off\nchcp 65001 >nul\nsetlocal DisableDelayedExpansion\n'
-                  'cd /d "%~dp0" || exit /b 1\n' + prefix +
-                  f'"%~dp0{path}" {command}\nset "result=%errorlevel%"\npause\nexit /b %result%\n')
+                  'pushd "%~dp0" || exit /b 1\n' + prefix +
+                  f'"%~dp0{path}" {command}\nset "result=%errorlevel%"\npopd\npause\nexit /b %result%\n')
         return label + ".bat", script.replace("\n", "\r\n").encode("ascii")
     path = APP if installing else f'.desktop/$(cat .desktop/current)/{APP}'
     script = ('#!/bin/bash\ncd "$(dirname "$0")" || exit 1\n'

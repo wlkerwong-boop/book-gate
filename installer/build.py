@@ -21,7 +21,7 @@ def build():
         raise ValueError("pyproject.toml 与 bookgate.__version__ 不一致")
     subprocess.run([
         sys.executable, "-m", "PyInstaller", "--clean", "--noconfirm", "--onefile",
-        "--noupx", "--log-level=WARN", "--specpath=build", "--paths=.",
+        "--python-option=X utf8", "--noupx", "--log-level=WARN", "--specpath=build", "--paths=.",
         "--name=Bookgate", "installer/desktop.py",
     ], check=True, env=dict(os.environ, PYTHONHASHSEED="0"))
     out = Path("dist")

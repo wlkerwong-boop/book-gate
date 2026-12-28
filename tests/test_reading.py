@@ -91,16 +91,22 @@ class Reader:
         material = json.loads(prompt.split("\n材料：", 1)[1])
         if isinstance(material, str):
             self.read.append(material)
-            return json.dumps(dict(summary=material[-10:], quote=material[:10]))
-        if isinstance(material, list):
-            return json.dumps({"summary": str(material[-1])[-50:]})
+            return json.dumps(dict(summary=material[-10:]+"（本段文字的概述）", quote=material[:10]))
+        rows = material["materials"]
+        if "分批提炼" in prompt:
+            return json.dumps({i:[r["summary"][:40], r["summary"][1:41]] for i,r in rows.items()})
+        if "压缩候选" in prompt:
+            return json.dumps({i:["练琴","演出"] for i in rows})
         names = ["信任", "选择", "反馈", "习惯"] if "综合全书" in prompt else ["练习"]
-        refs = list(range(1, len(material["materials"]) + 1))
+        refs = list(map(int, rows))
         topics = [dict(title=name, plain="重复会更熟练", example="每天练琴",
                        pitfall="不是一遍就会", refs=refs) for name in names]
         if self.defect and "综合全书" in prompt:
             self.defect(topics)
-        return json.dumps(dict(summary="练习带来改变", topics=topics))
+        for t in topics:
+            t.setdefault("evidence", {str(i): (1 if isinstance(rows[str(i)], list) else rows[str(i)]["summary"][:50])
+                                      for i in t["refs"] if str(i) in rows})
+        return json.dumps(dict(summary="每天坚持练琴带来改变", topics=topics))
 
 
 def test_all_chunks_then_book(tmp_path):
@@ -134,12 +140,86 @@ def test_code_comments_remain_in_chapter(tmp_path, fence):
     assert "# 注释" in engine.read[0] and "## 示例" in engine.read[0]
 
 
-def test_hierarchical_reduction_keeps_tail():
-    items = ["文" * 450 + str(i) for i in range(145)]
-    groups = reading._reduce(Reader(), items)
-    assert len(groups) < len(items)
-    assert [i for ids, _ in groups for i in ids] == list(range(1, 146))
-    assert "144" in groups[-1][1]
+def test_long_budget(tmp_path, monkeypatch):
+    monkeypatch.setattr(reading, "MATERIAL_LIMIT", 3400)
+    sizes, visited = [], []
+    class Long(Reader):
+        def complete(self, prompt):
+            raw = prompt.split("\n材料：", 1)[1]
+            sizes.append(len(raw))
+            assert len(raw) <= reading.MATERIAL_LIMIT
+            if "分批提炼" in prompt:
+                visited.extend(map(int, json.loads(raw)["materials"]))
+            data = json.loads(super().complete(prompt))
+            if "综合本章" in prompt:
+                data["summary"] = "每日练琴记录第%03d次" % int(json.loads(raw)["title"])
+            return json.dumps(data)
+    extract.write_book("书", [(str(i), ["每日练琴记录第%03d次" % i]) for i in range(1,61)],
+                       str(tmp_path/"src"))
+    result = reading.understand(tmp_path, "书", Long(lambda rows: [r.update(refs=[2,59]) for r in rows]))
+    assert visited == list(range(1,61))
+    assert all(t["sources"] == [2,59] for t in result["topics"])
+    for topic in result["topics"]:
+        assert topic["evidence"] == {"2":"每日练琴记录第002次", "59":"每日练琴记录第059次"}
+    print("limit=3400 max=", max(sizes), "sizes=", sizes, "sources=[2,59]", topic["evidence"])
+
+
+@pytest.mark.parametrize("n", [12,120,200])
+def test_final_pool(n):
+    items = [{"summary":f"第{i:03}章练琴后参加演出"+"材料"*55,
+              "topics":[{"title":"练习","plain":f"第{i:03}章坚持每日练琴"+"甲"*210},
+                        {"title":"登台","plain":f"第{i:03}章参加公开演出"+"乙"*210}]}
+             for i in range(1,n+1)]
+    sizes, final, rounds = [], {}, []
+    class Pool(Reader):
+        def complete(self, prompt):
+            raw = prompt.split("\n材料：",1)[1]
+            sizes.append(len(raw))
+            assert sizes[-1] <= 6000
+            rows = json.loads(raw)["materials"]
+            if "分批提炼" in prompt:
+                return json.dumps({i:[t["plain"][:38] for t in r["topics"]] for i,r in rows.items()})
+            if "压缩候选" in prompt:
+                rounds.append(len(rows))
+            if "综合全书" in prompt:
+                final.update(rows)
+            return super().complete(prompt)
+    def choose(rows):
+        for t in rows:
+            t.update(refs=[9,n], evidence={"9":1,str(n):2})
+    result = reading._synthesize(Pool(choose),"书",items,True)
+    assert set(map(int,final)) == set(range(1,n+1))
+    assert all(len(set(v))==2 for v in final.values())
+    assert sum(rounds)==(n if n>12 else 0)
+    if n==12:
+        for i in ("9","10"):
+            assert "练琴" in final[i][0] and "演出" in final[i][1]
+    for t in result["topics"]:
+        assert t["sources"] == [9,n]
+        assert t["evidence"] == {"9":items[8]["topics"][0]["plain"][:38],
+                                 str(n):items[-1]["topics"][1]["plain"][:38]}
+    print(n, "input",len(reading._encode(dict(enumerate(items,1)))), "sizes",sizes,
+          "compact batches",rounds,"final union",len(final),"missing",set(range(1,n+1))-set(map(int,final)),
+          "sources",t["sources"])
+
+
+@pytest.mark.parametrize("length",[7,8,50,51,65])
+def test_support_bounds(length):
+    item = {"summary":"春"*80}
+    if 8<=length<=50:
+        assert reading._support(item,"春"*length)=="春"*length
+    else:
+        with pytest.raises(ValueError):
+            reading._support(item,"春"*length)
+
+
+@pytest.mark.parametrize("bad", ["作者回忆", "父亲强迫孩子背诵鉴略"])
+def test_bad_evidence(bad):
+    def corrupt(rows):
+        rows[0].update(plain="作者回忆背诵鉴略", refs=[1], evidence={"1":bad})
+    with pytest.raises(ValueError, match="依据须"):
+        reading._synthesize(Reader(corrupt), "书", [{"summary":"作者回忆冬天在百草园捕鸟"},
+                                                  {"summary":"父亲强迫孩子背诵鉴略"}], True)
 
 
 @pytest.mark.parametrize("defect", [
@@ -148,7 +228,8 @@ def test_hierarchical_reduction_keeps_tail():
     lambda rows: rows[0].update(title=rows[1]["title"]),
     lambda rows: rows[0].pop("pitfall"),
     lambda rows: rows[0].update(refs=[999]),
-    lambda rows: [row.update(refs=[1]) for row in rows],
+    lambda rows: rows[0].update(refs=[]),
+    lambda rows: rows[0].update(plain="作者回忆", evidence={"1":"作者回忆","2":"作者回忆"}),
 ])
 def test_incomplete_understanding_rejected(tmp_path, book, defect):
     extract.from_text(book, str(tmp_path))
@@ -477,3 +558,40 @@ def test_nine_bookmarks_count_ocr_text(tmp_path, monkeypatch):
     monkeypatch.setattr(pdfx, "_image_paragraphs", Mock(return_value=[(60, 80, "Scanned text. " * 120)]))
     assert pdfx.extract_pdf(str(path), str(tmp_path), ocr=True)["chapters"] == 9
     assert (tmp_path / "src/04.txt").read_text().startswith("Chapter 5\n\nScanned")
+
+@pytest.mark.parametrize("size", [4799,4800,4801,4980,5827,9601,14401])
+def test_balanced_roundtrip(size):
+    text = "甲" * (size//2-1) + "\n" + "乙" * (size-size//2)
+    chunks = list(reading._chunks(text))
+    assert "".join(chunks) == text
+    assert all(1200 <= len(c) <= 4800 for c in chunks)
+    if 4800 < size < 6000:
+        assert chunks[0].endswith("\n")
+
+
+def test_sparse_sources_and_voice(tmp_path):
+    class Sparse(Reader):
+        def complete(self, prompt):
+            assert "作者推测" in prompt and "未核实" not in prompt
+            if "综合全书" in prompt:
+                data = json.loads(prompt.split("\n材料：")[1])["materials"]
+                assert data["2"]["topics"][0]["plain"] == "重复会更熟练"
+                assert "不要求覆盖全部编号" in prompt
+            return super().complete(prompt)
+    extract.write_book("book", [("甲", ["传说"]), ("乙", ["推测"])], str(tmp_path/"src"))
+    result = reading.understand(tmp_path, "书", Sparse(lambda rows: [r.update(refs=[1]) for r in rows]))
+    assert len(result["chapters"]) == 2
+    assert all(t["sources"] == [1] for t in result["topics"])
+
+
+@pytest.mark.parametrize("extra", ["", "<p>序言</p>"])
+def test_metadata_titlepage(tmp_path, extra):
+    import zipfile
+    path = tmp_path/"test.epub"
+    with zipfile.ZipFile(path,"w") as z:
+        z.writestr("a.opf", '<package><metadata><title>书</title><creator>人</creator></metadata>'
+                   '<manifest><item id="a" href="titlepage.xhtml"/><item id="b" href="b.xhtml"/>'
+                   '</manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>')
+        z.writestr("titlepage.xhtml", "<body><p>书</p><p>人</p>"+extra+"</body>")
+        z.writestr("b.xhtml", "<body><p>正文</p></body>")
+    assert len(extract.epub_chapters(str(path))) == 1 + bool(extra)

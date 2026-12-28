@@ -116,6 +116,13 @@ def _read_spine(z: zipfile.ZipFile) -> list[tuple[str, list[str]]]:
         if rel not in names:
             raise ValueError(f"EPUB 缺少章节文件：{rel}")
         blocks = html_blocks(z.read(rel).decode("utf-8-sig"))
+        # Only skip an unlisted front title page made entirely of OPF metadata.
+        if (not out and posixpath.normpath(href) not in titles
+                and re.fullmatch(r"title[-_]?page\.x?html?", posixpath.basename(href), re.I)):
+            metadata = [clean(node.text) for key in ("title", "creator")
+                        for node in package.findall("{*}metadata/{*}" + key) if node.text]
+            if len(metadata) >= 2 and blocks == metadata:
+                continue
         if blocks:
             out.append((titles.get(posixpath.normpath(href), posixpath.basename(href)), blocks))
     if not out:
